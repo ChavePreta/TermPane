@@ -207,12 +207,6 @@ export function terminalClaude(terminal: TerminalSnapshot): ClaudeInfo | null {
   return best;
 }
 
-export function terminalFileCount(terminal: TerminalSnapshot): number {
-  const all = new Set<string>();
-  for (const p of terminal.panes) for (const f of p.claude?.files ?? []) all.add(f);
-  return all.size;
-}
-
 /** Git context of the terminal's active pane, else of any pane that has one. */
 export function terminalGit(terminal: TerminalSnapshot): GitInfo | null {
   const active = terminal.panes.find((p) => p.id === terminal.activePane);

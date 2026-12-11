@@ -7,7 +7,6 @@
     aggregateMemory,
     formatBytes,
     terminalClaude,
-    terminalFileCount,
     terminalGit,
     terminalPorts,
   } from "../store";
@@ -22,11 +21,14 @@
     depth: number;
     hasChildren: boolean;
     collapsed: boolean;
+    // Color of the tab group the card sits in, drawn as a bar on its left.
+    groupColor: string | null;
+    // A dragged card would become this card's sub-tab.
+    dropInto: boolean;
     onToggleCollapse: () => void;
     onSelect: () => void;
     onRequestClose: () => void;
     onContextMenu: (e: MouseEvent) => void;
-    onOpenFiles: () => void;
   };
 
   let {
@@ -36,11 +38,12 @@
     depth,
     hasChildren,
     collapsed,
+    groupColor,
+    dropInto,
     onToggleCollapse,
     onSelect,
     onRequestClose,
     onContextMenu,
-    onOpenFiles,
   }: Props = $props();
 
   const STATUS_TEXT: Record<string, string> = {
@@ -62,7 +65,6 @@
         : STATUS_TEXT[claude.status]
       : null,
   );
-  let fileCount = $derived(terminalFileCount(terminal));
   let git = $derived(terminalGit(terminal));
   let ports = $derived(terminalPorts(terminal));
   let gitText = $derived(
@@ -131,10 +133,15 @@
   let progressText = $derived(
     progress && progress.state !== "indeterminate" ? `${progress.percent}%` : null,
   );
+  let resumesClaude = $derived(terminal.panes.some((p) => p.resumeSession));
   let subtitle = $derived(
-    claudeText ?? ([foreground, progressText].filter(Boolean).join(" · ") || null),
+    terminal.suspended
+      ? resumesClaude
+        ? "suspended · Claude resumes on open"
+        : "suspended"
+      : (claudeText ?? ([foreground, progressText].filter(Boolean).join(" · ") || null)),
   );
-  let memoryLabel = $derived(formatBytes(aggregateMemory(terminal)));
+  let memoryLabel = $derived(terminal.suspended ? "" : formatBytes(aggregateMemory(terminal)));
   let attentionEntry = $derived($attentionTerminals.get(terminal.id));
   let pulseKey = $derived(attentionEntry?.nonce);
   let showDot = $derived(attentionEntry !== undefined);
@@ -203,27 +210,6 @@
     e.stopPropagation();
     onToggleCollapse();
   }
-
-  let claudePane = $derived(
-    claudeLive ? terminal.panes.find((p) => p.claude === claude) : undefined,
-  );
-  let remote = $derived(claude?.remote ?? false);
-
-  // Off: Claude asks in the pane whether to disconnect, so show the pane.
-  async function handleRemote(e: MouseEvent) {
-    if (!remote) e.stopPropagation();
-    if (!claudePane) return;
-    try {
-      await api.toggleClaudeRemote(claudePane.id);
-    } catch (err) {
-      console.error("toggleClaudeRemote:", err);
-    }
-  }
-
-  function handleFiles(e: MouseEvent) {
-    e.stopPropagation();
-    onOpenFiles();
-  }
 </script>
 
 <div
@@ -234,8 +220,11 @@
   class:editing
   class:attention={persistent}
   class:unread={terminal.markedUnread}
+  class:grouped={groupColor !== null}
+  class:suspended={terminal.suspended}
+  class:drop-into={dropInto}
   data-card-id={terminal.id}
-  style="padding-left: {10 + depth * 16}px"
+  style="padding-left: {10 + depth * 16}px; --group-color: {groupColor ?? 'transparent'}"
   role="button"
   tabindex="0"
   onmouseenter={handleEnter}
@@ -308,42 +297,8 @@
         <span class="card-sub"><span class="card-git">{gitText}</span></span>
       {/if}
     </span>
-    {#if fileCount > 0}
-      <button
-        class="card-files"
-        title="Files changed by Claude in this tab"
-        aria-label={`${fileCount} files changed by Claude`}
-        onclick={handleFiles}
-      >
-        <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 20h9" />
-          <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
-        </svg>
-        {fileCount}
-      </button>
-    {/if}
     {#if memoryLabel}
       <span class="card-mem" title="Memory (shell + descendants)">{memoryLabel}</span>
-    {/if}
-    {#if claudePane}
-      <button
-        class="card-remote"
-        class:on={remote}
-        title={remote
-          ? "Remote Control is on — click to disconnect (/remote-control)"
-          : "Remote Control is off — click to connect (/remote-control)"}
-        aria-label={remote ? "Disconnect Remote Control" : "Connect Remote Control"}
-        aria-pressed={remote}
-        onclick={handleRemote}
-      >
-        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="6" y="2" width="12" height="20" rx="2" />
-          <line x1="11" y1="18" x2="13" y2="18" />
-          {#if !remote}
-            <line x1="3" y1="3" x2="21" y2="21" />
-          {/if}
-        </svg>
-      </button>
     {/if}
     <button
         class="card-info"
@@ -390,10 +345,6 @@
   <CardInfo
     {terminal}
     anchor={infoAnchor}
-    onOpenFiles={() => {
-      hideInfo();
-      onOpenFiles();
-    }}
     onPointerEnter={cancelHide}
     onPointerLeave={scheduleHide}
   />
@@ -471,6 +422,38 @@
 
   .card.active {
     background: var(--bg-active);
+  }
+
+  /* A tab in a group: a faint wash of the group's color and a bar on the left
+     edge, joined from card to card like the header above them. */
+  .card.grouped {
+    background: color-mix(in srgb, var(--group-color) 12%, transparent);
+  }
+
+  .card.grouped:hover {
+    background: color-mix(in srgb, var(--group-color) 22%, var(--bg-hover));
+  }
+
+  .card.grouped.active {
+    background: color-mix(in srgb, var(--group-color) 30%, var(--bg-active));
+  }
+
+  .card.grouped::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+    background: color-mix(in srgb, var(--group-color) 80%, var(--fg) 20%);
+  }
+
+  .card.suspended .card-body {
+    opacity: 0.55;
+  }
+
+  .card.drop-into {
+    box-shadow: inset 0 0 0 2px var(--accent);
   }
 
   .card.dragging {
@@ -606,48 +589,6 @@
   .card-cmd.needs-you {
     color: #c98a00;
     font-weight: 500;
-  }
-
-  .card-files {
-    flex-shrink: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    padding: 1px 5px;
-    border-radius: 4px;
-    font-size: 11px;
-    color: var(--fg-muted);
-    font-variant-numeric: tabular-nums;
-    border: 1px solid var(--border);
-    transition: background 0.12s, color 0.12s;
-  }
-
-  .card-remote {
-    flex-shrink: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 18px;
-    height: 18px;
-    border-radius: 4px;
-    color: var(--fg-muted);
-    opacity: 0.55;
-    transition: background 0.12s, color 0.12s, opacity 0.12s;
-  }
-
-  .card-remote.on {
-    color: var(--accent);
-    opacity: 1;
-  }
-
-  .card-remote:hover {
-    background: var(--bg-hover);
-    opacity: 1;
-  }
-
-  .card-files:hover {
-    background: var(--bg-hover);
-    color: var(--fg);
   }
 
   .card-body {

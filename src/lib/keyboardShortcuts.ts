@@ -24,7 +24,6 @@ export const shortcutGroups: ShortcutGroup[] = [
     items: [
       { mac: "⌘↑ / ⌘↓", linux: "Ctrl+Shift+↑ / ↓", label: "Previous / next prompt you typed" },
       { mac: "⌘⇧L", linux: "Ctrl+Shift+Alt+L", label: "List your prompts in this pane" },
-      { mac: "⌘⇧S", linux: "Ctrl+Shift+Alt+S", label: "Stage the files Claude changed in this tab" },
       { mac: "⌘⇧O", linux: "Ctrl+Shift+Alt+O", label: "Resume a Claude session" },
       { mac: "/fork", linux: "/fork", label: "Fork the session into a sub-tab (typed in Claude)" },
     ],

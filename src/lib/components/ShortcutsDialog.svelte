@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { shortcuts, saveShortcuts, type Shortcuts } from "../shortcuts";
 
   type Props = {
@@ -14,65 +15,99 @@
     cwd: string;
     command: string;
     shell: string;
-    expanded: boolean;
+    kind: "terminal" | "browser";
+    url: string;
   };
 
   let rows = $state<Row[]>([]);
+  let selectedId = $state<string | null>(null);
   let saving = $state(false);
   let error = $state<string | null>(null);
+  let nameInput = $state<HTMLInputElement | null>(null);
+
+  let selectedIndex = $derived(rows.findIndex((r) => r.id === selectedId));
+  let selected = $derived(selectedIndex >= 0 ? rows[selectedIndex] : null);
 
   $effect(() => {
     if (open) {
-      rows = $shortcuts.items.map((s) => ({
+      // Built locally: reading `rows` back here would make this effect
+      // depend on what it writes.
+      const loaded: Row[] = $shortcuts.items.map((s) => ({
         id: s.id,
         name: s.name,
         cwd: s.cwd ?? "",
         command: s.command ?? "",
         shell: s.shell ?? "",
-        expanded: false,
+        kind: s.url ? "browser" : "terminal",
+        url: s.url ?? "",
       }));
+      rows = loaded;
+      selectedId = loaded[0]?.id ?? null;
       error = null;
     }
   });
 
-  function addRow() {
-    rows = [
-      ...rows,
-      {
-        id: crypto.randomUUID(),
-        name: "",
-        cwd: "",
-        command: "",
-        shell: "",
-        expanded: true,
-      },
-    ];
+  function summary(r: Row): string {
+    if (r.kind === "browser") return r.url.trim() || "No URL";
+    return [r.cwd.trim(), r.command.trim()].filter(Boolean).join(" · ") || "Plain shell";
   }
 
-  function removeRow(id: string) {
-    rows = rows.filter((r) => r.id !== id);
+  async function addRow() {
+    const row: Row = {
+      id: crypto.randomUUID(),
+      name: "",
+      cwd: "",
+      command: "",
+      shell: "",
+      kind: "terminal",
+      url: "",
+    };
+    rows = [...rows, row];
+    selectedId = row.id;
+    await tick();
+    nameInput?.focus();
   }
 
-  function moveRow(index: number, delta: number) {
-    const j = index + delta;
-    if (j < 0 || j >= rows.length) return;
+  function removeSelected() {
+    if (selectedIndex < 0) return;
+    const i = selectedIndex;
+    rows = rows.filter((_, j) => j !== i);
+    selectedId = rows[Math.min(i, rows.length - 1)]?.id ?? null;
+  }
+
+  function move(delta: number) {
+    const i = selectedIndex;
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= rows.length) return;
     const next = [...rows];
-    [next[index], next[j]] = [next[j], next[index]];
+    [next[i], next[j]] = [next[j], next[i]];
     rows = next;
   }
 
   async function handleSave() {
+    const unnamed = rows.find((r) => !r.name.trim());
+    if (unnamed) {
+      selectedId = unnamed.id;
+      error = "Every shortcut needs a name.";
+      await tick();
+      nameInput?.focus();
+      return;
+    }
     saving = true;
     error = null;
     const payload: Shortcuts = {
       schemaVersion: 1,
-      items: rows.map((r) => ({
-        id: r.id,
-        name: r.name.trim(),
-        cwd: r.cwd.trim() || null,
-        command: r.command.trim() || null,
-        shell: r.shell.trim() || null,
-      })),
+      items: rows.map((r) => {
+        const browser = r.kind === "browser";
+        return {
+          id: r.id,
+          name: r.name.trim(),
+          cwd: browser ? null : r.cwd.trim() || null,
+          command: browser ? null : r.command.trim() || null,
+          shell: browser ? null : r.shell.trim() || null,
+          url: browser ? r.url.trim() || "about:blank" : null,
+        };
+      }),
     };
     try {
       await saveShortcuts(payload);
@@ -111,106 +146,138 @@
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => e.stopPropagation()}
     >
-      <h2 id="shortcuts-title">Custom terminals</h2>
-      <p class="hint">
-        Named shortcuts to open a terminal in a directory and/or run a command.
-      </p>
+      <header>
+        <h2 id="shortcuts-title">Custom shortcuts</h2>
+        <p class="hint">
+          Open a terminal in a directory and/or run a command, or a browser tab on a URL,
+          from the <strong>+ custom</strong> menu.
+        </p>
+      </header>
 
-      <div class="list">
-        {#each rows as row, i (row.id)}
-          <div class="shortcut" class:expanded={row.expanded}>
-            <div class="shortcut-header">
+      <div class="body">
+        <aside class="list-pane">
+          <div class="list" role="listbox" aria-label="Shortcuts">
+            {#each rows as row (row.id)}
               <button
-                class="shortcut-toggle"
-                aria-expanded={row.expanded}
-                onclick={() => (row.expanded = !row.expanded)}
+                class="item"
+                class:selected={row.id === selectedId}
+                role="option"
+                aria-selected={row.id === selectedId}
+                onclick={() => (selectedId = row.id)}
               >
-                <span class="title" class:untitled={!row.name.trim()}>
-                  {row.name.trim() || "Untitled"}
+                <span class="kind-icon" aria-hidden="true">
+                  {#if row.kind === "browser"}
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><line x1="3" y1="12" x2="21" y2="12" /><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18" /></svg>
+                  {:else}
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 8 9 12 5 16" /><line x1="12" y1="16" x2="19" y2="16" /></svg>
+                  {/if}
+                </span>
+                <span class="item-text">
+                  <span class="item-name" class:untitled={!row.name.trim()}>{row.name.trim() || "Untitled"}</span>
+                  <span class="item-summary">{summary(row)}</span>
                 </span>
               </button>
-              <button
-                type="button"
-                class="move"
-                aria-label="Move up"
-                title="Move up"
-                disabled={i === 0}
-                onclick={() => moveRow(i, -1)}
-              >
-                ↑
-              </button>
-              <button
-                type="button"
-                class="move"
-                aria-label="Move down"
-                title="Move down"
-                disabled={i === rows.length - 1}
-                onclick={() => moveRow(i, 1)}
-              >
-                ↓
-              </button>
-              <button
-                type="button"
-                class="toggle-btn"
-                aria-label={row.expanded ? "Collapse" : "Expand"}
-                onclick={() => (row.expanded = !row.expanded)}
-              >
-                <span class="toggle" aria-hidden="true">
-                  {row.expanded ? "−" : "+"}
-                </span>
-              </button>
-            </div>
-
-            {#if row.expanded}
-              <div class="shortcut-body">
-                <input
-                  class="name"
-                  type="text"
-                  placeholder="Name"
-                  bind:value={row.name}
-                />
-                <input
-                  type="text"
-                  placeholder="Working directory (optional) — e.g. ~/Projetos/app"
-                  bind:value={row.cwd}
-                />
-                <input
-                  type="text"
-                  placeholder="Startup command (optional) — e.g. claude"
-                  bind:value={row.command}
-                />
-                <input
-                  type="text"
-                  placeholder="Shell (optional) — e.g. /bin/bash"
-                  bind:value={row.shell}
-                />
-                <button class="remove" onclick={() => removeRow(row.id)}>
-                  Remove
-                </button>
-              </div>
+            {/each}
+            {#if rows.length === 0}
+              <p class="empty">No shortcuts yet.</p>
             {/if}
           </div>
-        {/each}
+          <div class="list-actions">
+            <button class="add" onclick={addRow}>+ Add shortcut</button>
+            <button
+              class="icon-btn"
+              title="Move up"
+              aria-label="Move up"
+              disabled={selectedIndex <= 0}
+              onclick={() => move(-1)}>↑</button
+            >
+            <button
+              class="icon-btn"
+              title="Move down"
+              aria-label="Move down"
+              disabled={selectedIndex < 0 || selectedIndex >= rows.length - 1}
+              onclick={() => move(1)}>↓</button
+            >
+          </div>
+        </aside>
 
-        {#if rows.length === 0}
-          <p class="empty">No shortcuts yet. Add one below.</p>
+        <section class="editor">
+          {#if selected}
+            <label class="field">
+              <span class="label">Name</span>
+              <input
+                bind:this={nameInput}
+                type="text"
+                placeholder="e.g. API server"
+                bind:value={selected.name}
+              />
+            </label>
+
+            <div class="field">
+              <span class="label">Opens</span>
+              <div class="kind" role="radiogroup" aria-label="Opens">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={selected.kind === "terminal"}
+                  class:selected={selected.kind === "terminal"}
+                  onclick={() => selected && (selected.kind = "terminal")}
+                >
+                  Terminal
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={selected.kind === "browser"}
+                  class:selected={selected.kind === "browser"}
+                  onclick={() => selected && (selected.kind = "browser")}
+                >
+                  Browser
+                </button>
+              </div>
+            </div>
+
+            {#if selected.kind === "browser"}
+              <label class="field">
+                <span class="label">URL</span>
+                <input type="text" class="mono" placeholder="localhost:5173 or github.com" bind:value={selected.url} />
+              </label>
+            {:else}
+              <label class="field">
+                <span class="label">Working directory <em>optional</em></span>
+                <input type="text" class="mono" placeholder="~/Projetos/app" bind:value={selected.cwd} />
+              </label>
+              <label class="field">
+                <span class="label">Startup command <em>optional</em></span>
+                <input type="text" class="mono" placeholder="claude" bind:value={selected.command} />
+              </label>
+              <label class="field">
+                <span class="label">Shell <em>optional</em></span>
+                <input type="text" class="mono" placeholder="Your login shell, or e.g. /bin/bash" bind:value={selected.shell} />
+              </label>
+            {/if}
+
+            <button class="remove" onclick={removeSelected}>Delete shortcut</button>
+          {:else}
+            <div class="placeholder">
+              <p>Add a shortcut to get started.</p>
+              <button class="btn-secondary" onclick={addRow}>+ Add shortcut</button>
+            </div>
+          {/if}
+        </section>
+      </div>
+
+      <footer>
+        {#if error}
+          <p class="error">{error}</p>
         {/if}
-      </div>
-
-      <button class="add" onclick={addRow}>+ Add shortcut</button>
-
-      {#if error}
-        <p class="error">{error}</p>
-      {/if}
-
-      <div class="actions">
-        <button class="btn-secondary" onclick={onClose} disabled={saving}>
-          Cancel
-        </button>
-        <button class="btn-primary" onclick={handleSave} disabled={saving}>
-          {saving ? "Saving…" : "Save"}
-        </button>
-      </div>
+        <div class="actions">
+          <button class="btn-secondary" onclick={onClose} disabled={saving}>Cancel</button>
+          <button class="btn-primary" onclick={handleSave} disabled={saving}>
+            {saving ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </footer>
     </div>
   </div>
 {/if}
@@ -224,6 +291,7 @@
     align-items: center;
     justify-content: center;
     z-index: 1000;
+    padding: 16px;
   }
 
   .dialog {
@@ -231,10 +299,18 @@
     border: 1px solid var(--border);
     border-radius: 10px;
     box-shadow: var(--shadow);
-    padding: 22px 24px 18px 24px;
-    min-width: 460px;
-    max-width: 560px;
+    width: min(820px, 100%);
+    height: min(600px, 100%);
+    display: flex;
+    flex-direction: column;
     color: var(--fg);
+    overflow: hidden;
+  }
+
+  header {
+    padding: 20px 24px 14px;
+    border-bottom: 1px solid var(--border);
+    flex: none;
   }
 
   h2 {
@@ -243,155 +319,104 @@
   }
 
   .hint {
-    margin: 0 0 14px 0;
+    margin: 0;
     font-size: 12px;
     color: var(--fg-muted);
   }
 
-  .list {
+  .body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+  }
+
+  .list-pane {
+    width: 280px;
+    flex: none;
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    max-height: 50vh;
+    border-right: 1px solid var(--border);
+    min-height: 0;
+  }
+
+  .list {
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
-    margin-bottom: 12px;
-  }
-
-  .shortcut {
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    overflow: hidden;
-  }
-
-  .shortcut.expanded {
-    background: var(--bg);
-  }
-
-  .shortcut-header {
+    padding: 8px;
     display: flex;
-    align-items: stretch;
+    flex-direction: column;
+    gap: 2px;
   }
 
-  .shortcut-toggle {
+  .item {
+    flex: none;
     display: flex;
     align-items: center;
-    flex: 1;
-    min-width: 0;
-    padding: 9px 4px 9px 11px;
-    color: var(--fg);
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 6px;
     text-align: left;
-    font-size: 13px;
+    color: var(--fg);
     transition: background 0.12s;
   }
 
-  .shortcut-toggle:hover {
+  .item:hover {
     background: var(--bg-hover);
   }
 
-  .move,
-  .toggle-btn {
-    flex-shrink: 0;
+  .item.selected {
+    background: var(--bg-active);
+  }
+
+  .kind-icon {
+    flex: none;
     display: inline-flex;
-    align-items: center;
-    justify-content: center;
     color: var(--fg-muted);
-    transition: background 0.12s, color 0.12s;
   }
 
-  .move {
-    width: 22px;
-    font-size: 13px;
-    line-height: 1;
-    border-radius: 4px;
-    margin: 4px 0;
+  .item-text {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
 
-  .move:hover:not(:disabled) {
-    background: var(--bg-hover);
-    color: var(--fg);
-  }
-
-  .toggle-btn {
-    padding: 0 9px 0 5px;
-  }
-
-  .toggle-btn:hover {
-    color: var(--fg);
-  }
-
-  .title {
+  .item-name,
+  .item-summary {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .title.untitled {
-    color: var(--fg-faint);
-    font-style: italic;
-  }
-
-  .toggle {
-    flex-shrink: 0;
-    width: 18px;
-    height: 18px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 15px;
-    line-height: 1;
-    color: var(--fg-muted);
-  }
-
-  .shortcut-body {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 0 11px 11px 11px;
-  }
-
-  input[type="text"] {
-    background: var(--bg-elev-2);
-    border: 1px solid var(--border);
-    border-radius: 5px;
-    padding: 7px 9px;
-    color: var(--fg);
-    font-family: inherit;
+  .item-name {
     font-size: 13px;
-    outline: none;
-    transition: border-color 0.12s;
-  }
-
-  input[type="text"]:focus {
-    border-color: var(--accent);
-  }
-
-  .name {
     font-weight: 500;
   }
 
-  .remove {
-    align-self: flex-start;
-    margin-top: 2px;
-    padding: 4px 2px;
-    color: var(--fg-muted);
-    font-size: 12px;
-    transition: color 0.12s;
-  }
-
-  .remove:hover {
-    color: var(--danger);
-  }
-
-  .empty {
-    margin: 0;
-    padding: 8px 2px;
-    font-size: 12px;
+  .item-name.untitled {
     color: var(--fg-faint);
+    font-style: italic;
+    font-weight: 400;
+  }
+
+  .item-summary {
+    font-size: 11px;
+    color: var(--fg-muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  .list-actions {
+    flex: none;
+    display: flex;
+    gap: 6px;
+    padding: 8px;
+    border-top: 1px solid var(--border);
   }
 
   .add {
-    width: 100%;
-    padding: 8px 10px;
+    flex: 1;
+    padding: 7px 10px;
     border: 1px dashed var(--border);
     border-radius: 6px;
     color: var(--fg-muted);
@@ -405,17 +430,151 @@
     border-color: var(--accent);
   }
 
+  .icon-btn {
+    flex: none;
+    width: 32px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--fg-muted);
+    font-size: 13px;
+    transition: background 0.12s, color 0.12s;
+  }
+
+  .icon-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+
+  .editor {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-y: auto;
+    padding: 20px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    background: var(--bg);
+  }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--fg-muted);
+  }
+
+  .label em {
+    font-style: normal;
+    font-weight: 400;
+    color: var(--fg-faint);
+    margin-left: 4px;
+  }
+
+  input[type="text"] {
+    width: 100%;
+    box-sizing: border-box;
+    background: var(--bg-elev-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    color: var(--fg);
+    font-family: inherit;
+    font-size: 13px;
+    outline: none;
+    transition: border-color 0.12s;
+  }
+
+  input.mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+  }
+
+  input[type="text"]:focus {
+    border-color: var(--accent);
+  }
+
+  .kind {
+    display: inline-flex;
+    align-self: flex-start;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+
+  .kind button {
+    padding: 6px 16px;
+    font-size: 12px;
+    color: var(--fg-muted);
+    background: transparent;
+  }
+
+  .kind button + button {
+    border-left: 1px solid var(--border);
+  }
+
+  .kind button.selected {
+    background: var(--bg-active);
+    color: var(--fg);
+  }
+
+  .remove {
+    align-self: flex-start;
+    margin-top: auto;
+    padding: 4px 0;
+    color: var(--fg-muted);
+    font-size: 12px;
+    transition: color 0.12s;
+  }
+
+  .remove:hover {
+    color: var(--danger);
+  }
+
+  .placeholder {
+    margin: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    color: var(--fg-muted);
+    font-size: 13px;
+  }
+
+  .placeholder p {
+    margin: 0;
+  }
+
+  .empty {
+    margin: 0;
+    padding: 8px 10px;
+    font-size: 12px;
+    color: var(--fg-faint);
+  }
+
+  footer {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 24px;
+    border-top: 1px solid var(--border);
+  }
+
   .error {
-    margin: 12px 0 0 0;
+    margin: 0;
     color: var(--danger);
     font-size: 12px;
   }
 
   .actions {
+    margin-left: auto;
     display: flex;
-    justify-content: flex-end;
     gap: 8px;
-    margin-top: 16px;
   }
 
   .btn-secondary,
@@ -448,5 +607,18 @@
   button:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+  }
+
+  @media (max-width: 640px) {
+    .body {
+      flex-direction: column;
+    }
+
+    .list-pane {
+      width: auto;
+      max-height: 40%;
+      border-right: none;
+      border-bottom: 1px solid var(--border);
+    }
   }
 </style>

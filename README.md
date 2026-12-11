@@ -61,20 +61,19 @@ States: `0` remove, `1` normal, `2` error (red), `3` indeterminate (no percent),
 
 ### Built for Claude Code
 - **Live status on every card** — a spinner while Claude works, the tool it's running, and a clear marker when it needs your permission or is done (with a notification when TermPane is in the background).
-- **Sub-tabs** — nest a dev server or shell under the Claude tab that uses it (`⌘⇧T`). Collapsible, drag to nest/un-nest.
-- **Files changed per session** — a badge shows what each tab's Claude session wrote; stage them with one click (`⌘⇧S`). Works with several sessions in one folder: files touched by two sessions are flagged, never auto-staged.
+- **Sub-tabs** — nest a dev server or shell under the Claude tab that uses it (`⌘⇧T`). Collapsible; drop a card on another card to nest it, drag it out to un-nest.
 - **Follows worktrees** — new tabs and splits open where Claude is actually working.
 - **Resume any past session** (`⌘⇧O`) — searchable list of Claude Code sessions, current project first; reopens with `claude --resume`.
 - **Claude drives your tabs** — Claude can list tabs, read another tab's output, type commands, and open, focus or close tabs, across every TermPane window.
-- **`/fork` into a sub-tab** — the copy opens nested under the current tab as **FORK - <tab>**, already resumed.
+- **Claude debugs your web app** — it can open a browser tab, read the page, take screenshots, run JavaScript, click and fill forms, and — with the tab's debug mode on (red dot next to reload; off by default) — read the console and network requests.
+- **`/fork` into a sub-tab** — the copy opens nested under the current tab as **FORK - <tab>**, already resumed. Also in the card's right-click menu.
 - **One plugin, one click** — Preferences → *Claude Code integration* → **Install Claude Code plugin** sets all of this up; outside TermPane the plugin does nothing.
-- **Tabs come back after a crash or restart**, with running Claude sessions resumed.
+- **Tabs come back after a crash or restart**, with Claude sessions resumed when you open each tab.
 - **Mark as unread** (`⌘⇧U`) and **jump to the next tab that needs you** (`⌘J`); a **Dock badge** counts the tabs waiting for you.
 - **Tabs named after their session**, with **branch / worktree** and **open ports** (click to open in the browser) under the name. Renaming a tab renames its running Claude session, and `/rename` in Claude renames the tab.
-- **Remote Control switch** on every card running Claude: the phone icon lights up while the session is reachable from your phone or claude.ai/code, and a click runs `/remote-control` to connect or disconnect.
 - **Watch background work** — a spy button opens a live, read-only view of commands and agents Claude runs in the background; published **artifacts** are listed with links.
 - **Copy buttons on Claude's code blocks** — copies the code exactly as written, not as the screen wrapped it; a `{ }` list keeps every block of the session.
-- **Diffs per session**, **⌘F** search in the scrollback, **⌘-click file paths** to open them in your editor, and a **list of your prompts** (`⌘⇧L`).
+- **⌘F** search in the scrollback, **⌘-click file paths** to open them in your editor, and a **list of your prompts** (`⌘⇧L`).
 - **⋯ menu on every pane** — all actions for that pane and its tab, each with its shortcut, including **Fork Claude session into a sub-tab**.
 - **Jump between your own prompts** in a long Claude session — ▲/▼ on the pane's right edge, or `⌘↑` / `⌘↓` — plus go-to-start / go-to-end buttons (`⌘Home` / `⌘End`).
 
@@ -95,10 +94,13 @@ Other tools ignore the `termpane` block, so it's safe to commit.
 
 ### Customize your workspace
 - **Rename any card** with a double-click (or F2).
-- **Drag-and-drop reorder** — grab a card, drop where you want, blue indicator shows the target slot.
-- **Custom terminal shortcuts** — a **+ custom** button beside **+ New terminal** opens a dropdown of named shortcuts you define, each with an optional starting directory, startup command, and shell. Click one to launch a preconfigured terminal — e.g. open Claude in a project folder, or SSH into a host. The card is named after the shortcut. Manage and reorder them (↑/↓) in a built-in editor; they persist across launches.
+- **Tab groups** — right-click a card → **Add to new group…** to gather tabs under a named, colored header (muted colors, navy by default); the group's tabs carry a faint tint of its color. Click the header to collapse it; a collapsed group shows its tab count and a dot when a tab inside needs you. Drag the header to move the group; right-click it to rename, recolor, suspend or ungroup.
+- **Suspend tabs** — right-click → **Suspend tab** stops everything in a tab and frees its memory. The suspended tab lists what will come back (folders, Claude sessions, pages, the commands that were running); **Resume** brings it back, with its Claude session resumed. After a restart only the tab you were on starts; the rest come back suspended until you resume them.
+- **Browser tabs** — **Browser** in the sidebar footer, or right-click → **New sub-tab browser**: a web view (WebKit) with back/forward/reload and an address bar, named after the page. Right-click a tab serving a web app → **Open browser** opens it in a sub-tab (Preferences → *Open browser on a tab's port at* sets the URL, e.g. `http://127.0.0.1/dev-login/fast/{port}`).
+- **Drag-and-drop reorder** — grab a card, drop where you want, blue indicator shows the target slot. Drop onto a card's name to make it a sub-tab, onto a group header to add it to the group.
+- **Custom shortcuts** — a **Custom** button beside **New terminal** opens a dropdown of named shortcuts you define: a terminal with an optional starting directory, startup command and shell, or a browser tab on a URL. Click one to launch it — e.g. open Claude in a project folder, SSH into a host, or open your app's admin. The card is named after the shortcut. Manage and reorder them (↑/↓) in a built-in editor; they persist across launches.
 - **Always-on-top pin** in the sidebar header — keep TermPane floating over your editor while you debug. Persists across launches.
-- **Preferences dialog** for font family, font size (8–32 px), line height, cursor blink, bell notifications, reopening tabs after a crash, and the Claude Code integration. Live-updates every open terminal.
+- **Preferences dialog** for font family, font size (8–32 px), line height, cursor blink, bell notifications, reopening tabs after a crash, the editor for file paths, the "Open browser" URL, and the Claude Code integration. Live-updates every open terminal.
 
 ### Splits, the way you want them
 - **Horizontal split** (`⌘D`) — panes side by side.
@@ -133,6 +135,8 @@ Other tools ignore the `termpane` block, so it's safe to commit.
 
    Or, alternatively, right-click the app → **Open** → confirm.
 
+To update, replace the app in **Applications** while TermPane is running, then choose **TermPane → Restart TermPane**: it reopens on the new version with your tabs, splits, groups and Claude sessions back (scrollback and running processes don't survive). From a source checkout, `npm run install-local` builds and installs over the running copy for you.
+
 ### Linux
 
 - **Debian / Ubuntu (.deb):**
@@ -159,7 +163,6 @@ Other tools ignore the `termpane` block, so it's safe to commit.
 | New sub-tab of the active tab             | `⌘⇧T`               | `Ctrl+Shift+Alt+T`     |
 | Jump to next tab needing you              | `⌘J`                | `Ctrl+Shift+J`         |
 | Mark active tab unread / read             | `⌘⇧U`               | `Ctrl+Shift+Alt+U`     |
-| Stage files Claude changed in active tab  | `⌘⇧S`               | `Ctrl+Shift+Alt+S`     |
 | Resume a Claude session                   | `⌘⇧O`               | `Ctrl+Shift+Alt+O`     |
 | Redraw terminals (keeps scrollback)       | `⌘⇧R`               | `Ctrl+Shift+Alt+R`     |
 | Previous / next prompt typed to Claude    | `⌘↑` / `⌘↓`         | `Ctrl+Shift+↑` / `Ctrl+Shift+↓` |
@@ -184,7 +187,7 @@ Any `Ctrl+letter` (Ctrl+R reverse search, Ctrl+A line start, Ctrl+E line end, Ct
 
 ### Drag-and-drop
 
-Drag a card from the sidebar **into the terminal area** to merge it as a split of the terminal you drop on. Hold `Shift` while releasing to make the new split vertical instead of horizontal. Dragging a card back into the sidebar still reorders the list as before.
+Drag a card from the sidebar **into the terminal area** to merge it as a split of the terminal you drop on. Hold `Shift` while releasing to make the new split vertical instead of horizontal. Dragging a card back into the sidebar still reorders the list as before: drop near a card's top or bottom edge to move it there, on the middle of a card to make it that tab's sub-tab, or on a group header to add it to the group.
 
 ### Broadcast input
 

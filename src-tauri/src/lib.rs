@@ -1,3 +1,5 @@
+mod browser;
+mod browser_agent;
 mod claude;
 pub mod cli;
 mod commands;
@@ -78,6 +80,7 @@ pub fn run() {
         .on_menu_event(|app, event| match event.id().as_ref() {
             menu::NEW_WINDOW_ID => menu::spawn_new_instance(),
             menu::REDRAW_ID => commands::redraw_all(app),
+            menu::RESTART_ID => commands::request_restart(app),
             menu::SHORTCUTS_ID => {
                 let _ = app.emit("help:shortcuts", ());
             }
@@ -98,6 +101,8 @@ pub fn run() {
             commands::set_layout_ratios,
             commands::active_terminal,
             commands::set_active_terminal,
+            commands::suspend_terminals,
+            commands::resume_terminal,
             commands::rename_terminal,
             commands::reorder_terminals,
             commands::set_always_on_top,
@@ -111,22 +116,30 @@ pub fn run() {
             commands::write_input_broadcast,
             commands::get_platform,
             commands::quit_app,
+            commands::restart_app,
             commands::ack_woke,
             commands::move_terminal,
+            commands::list_tab_groups,
+            commands::create_tab_group,
+            commands::update_tab_group,
+            commands::set_terminal_group,
+            commands::ungroup_tab_group,
+            commands::move_tab_group,
             commands::set_terminal_unread,
             commands::get_pane_backlog,
-            commands::get_terminal_files,
-            commands::stage_terminal_files,
-            commands::clear_terminal_files,
             commands::list_claude_sessions,
             commands::fork_claude_session,
             commands::read_background_output,
             commands::toggle_claude_remote,
-            commands::file_diff,
             commands::open_path,
             commands::set_badge_count,
             commands::open_devcontainer_shell,
             commands::open_port_url,
+            commands::open_browser_tab,
+            commands::browser_place,
+            commands::browser_navigate,
+            commands::browser_go,
+            commands::browser_set_debug,
             commands::active_cwd,
             commands::claude_integration_status,
             commands::install_claude_plugin,

@@ -100,23 +100,28 @@ button {
   -webkit-app-region: drag;
 }
 
+.sidebar-rail {
+  flex: none;
+  width: 36px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 8px;
+  background: var(--bg-elev-1);
+  border-right: 1px solid var(--border);
+  -webkit-app-region: drag;
+}
+
 .sidebar-reveal {
   -webkit-app-region: no-drag;
-  position: absolute;
-  top: 8px;
-  left: 8px;
-  z-index: 30;
   width: 26px;
   height: 26px;
   border-radius: 6px;
-  background: var(--bg-elev-1);
-  border: 1px solid var(--border);
   color: var(--fg-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   transition: background 0.12s, color 0.12s;
-  box-shadow: var(--shadow);
 }
 
 .sidebar-reveal:hover {
@@ -152,18 +157,43 @@ button {
 .footer-actions {
   display: flex;
   align-items: stretch;
-  gap: 6px;
+  gap: 4px;
+  container-type: inline-size;
+}
+
+/* A narrow sidebar keeps the icons; the names move to the tooltips. */
+.footer-label {
+  white-space: nowrap;
+}
+
+@container (max-width: 300px) {
+  .footer-label {
+    display: none;
+  }
+
+  .new-terminal-btn {
+    flex: none;
+  }
 }
 
 .new-terminal-btn {
   flex: 1;
   min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
   padding: 8px 10px;
   border-radius: 6px;
   color: var(--fg-muted);
   text-align: left;
   -webkit-app-region: no-drag;
   transition: background 0.12s, color 0.12s;
+}
+
+.new-terminal-btn.browser-btn {
+  flex: none;
 }
 
 .new-terminal-btn:hover {

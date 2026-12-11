@@ -5,6 +5,144 @@ All notable changes to TermPane are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-11
+
+### Added
+
+- **Tab groups in the sidebar.** A named, colored header (muted palette,
+  navy by default) above a run of top-level tabs; click to collapse or
+  expand, right-click to rename, recolor, collapse or ungroup. A collapsed
+  group shows its tab count and a dot when one of its tabs needs you;
+  selecting a tab inside it (⌘J, a notification) expands it. Tabs join
+  through the card's right-click menu (**Add to new group…**, **Move to
+  group …**, **Remove from group**) or by dragging (onto the header: end of
+  the group; between its tabs: that spot). Grouped cards get a bar in the
+  group's color. Backend: `TabGroup` (`model.rs`), `Inner::groups` +
+  `Terminal::group_id` (`state.rs`: `create_group`, `update_group`,
+  `set_terminal_group`, `ungroup`, `prune_groups`; `normalize_tree_order`
+  keeps a group's tabs contiguous and drops groups from sub-tabs);
+  commands `list_tab_groups`, `create_tab_group`, `update_tab_group`,
+  `set_terminal_group`, `ungroup_tab_group`; event `tab-groups:changed`;
+  `move_terminal` takes a `groupId`. Groups are saved and restored with the
+  tabs (`restore.rs`: `SavedWorkspace::groups`, `SavedTerminal::group`).
+  Frontend: `src/lib/tabGroups.ts`, `GroupEditor.svelte`, `Sidebar.svelte`.
+- **Suspend a tab.** *Suspend tab* (card right-click, pane ⋯ menu) and
+  *Suspend group* (group header) stop every process in the tabs and keep,
+  per pane, its directory and live Claude session; the card dims and shows
+  "suspended", the tab area shows `SuspendedView.svelte` with a Resume
+  button. **Resume** (that button, or *Resume tab* in the card's
+  right-click menu; `resume_terminal`) starts a shell in each pane's
+  directory and types `claude --resume <id>` where Claude ran; selecting a
+  suspended tab only shows it. The suspended view lists, pane by pane, what
+  comes back: the shell's folder, `claude --resume <id>`, a browser pane's
+  URL, and the command that was running (shown, not re-run;
+  `PaneData::last_command`, saved with the tab). Asks first when something other than an idle Claude is
+  running. `PaneData::pty` is now `Option<SharedPty>` (+ `resume_session`);
+  `AppState::{suspend_terminal, resume_plan, attach_pty, stored_cwd_of}`;
+  commands `suspend_terminals`, `resume_terminal` (`resume_terminal_impl`);
+  snapshots carry `suspended` / `resumeSession`. Merging or splitting a
+  suspended tab resumes it first; the control socket's `read` / `send`
+  refuse a suspended tab and `list` reports `suspended`. Pane ids survive a
+  suspend, so layouts and splits come back as they were.
+- **Drag a group header** to move the whole group among the tabs and other
+  groups (`move_tab_group`, `AppState::move_group`).
+- **Drop a tab on another tab to nest it.** Dragging a card onto the middle
+  of another card makes it that tab's last sub-tab (outlined while
+  hovering); the top and bottom edges still drop before / after it.
+- **Restart TermPane** (app menu): relaunches the installed app and exits,
+  bringing the tabs back (splits, groups, `claude --resume`) even with
+  session restore off. Asks first when commands are running
+  (`app:restart-requested` → `restart_app`). The new instance gets
+  `--restarted-from <pid>` and waits for the old one's session lock before
+  claiming its tabs (`restore::wait_for_instance_exit`); the old one writes
+  its tabs right before exiting (`restore::save_now`). `menu.rs`
+  (`RESTART_ID`), `commands::{request_restart, restart_now, restart_app}`.
+- **`npm run install-local`** (`scripts/install-local.sh`, macOS): builds
+  the `.app` and swaps it into `/Applications` (or `$TERMPANE_APP_DIR`)
+  while the old copy keeps running; **Restart TermPane** then switches to it.
+- **Fork from the card's right-click menu** — *Fork session into a
+  sub-tab*, the same action as the pane's ⋯ menu, on tabs running Claude.
+- **Browser tabs.** **Browser** in the sidebar footer (and *New sub-tab
+  browser* in a card's right-click menu) opens a tab that is a web view:
+  back / forward / reload, an address bar (`localhost:5173` gets `http://`,
+  a bare host `https://`), and the page's title as the tab name. It is a
+  native child webview of the main window (Tauri `unstable` multi-webview,
+  `Window::add_child`), laid over the pane's placeholder: `browser.rs`
+  (`place` creates it on first show and follows the placeholder's rect via
+  `browser_place`; on macOS the frame is set in the superview's own
+  coordinates, below the title bar), `BrowserView.svelte`. It hides while
+  its tab is hidden, a card is dragged over it, or a TermPane menu/dialog
+  overlaps it (`overlays.ts`: live `[role=dialog]`/`[role=menu]` check on DOM
+  changes). Browser panes have no PTY (`PaneData::browser: BrowserInfo`),
+  are saved and restored with their URL, suspend like any tab (the webview
+  is closed; `BrowserInfo::suspended`), and the card shows the memory of
+  the page's WebContent process (WebKit's `_webProcessIdentifier` SPI,
+  `monitor.rs`). Commands `open_browser_tab`, `browser_place`,
+  `browser_navigate`, `browser_go`, `browser_set_debug`. Custom shortcuts
+  can open a browser tab on a URL (`CustomShortcut::url`). Pages get no
+  Tauri IPC: the capability is scoped to the `main` webview and a browser
+  pane's document-start scripts are removed.
+- **Claude can open and debug browser tabs** (MCP / plugin tools,
+  `browser_agent.rs`): `open_browser` (loads right away, even if never
+  shown), `browser_read` (URL, title, visible text), `browser_eval` (JS
+  expression or function body, promises awaited), `browser_navigate` (URL
+  or back / forward / reload, waits for the load), `browser_screenshot`
+  (PNG via `takeSnapshotWithConfiguration`, path returned; inline image over
+  `termpane mcp`), `browser_snapshot` (visible interactive elements with
+  refs), `browser_click`, `browser_fill`, `browser_press_key`,
+  `browser_wait_for`. **Debug mode** (`browser_debug`, or the record button
+  next to reload, red while on) is off by default: on, a document-start
+  script captures console output, uncaught errors and fetch/XHR
+  (`browser_console`, `browser_network`) across reloads; off, nothing of
+  TermPane's runs in the page. A suspended browser tab is never woken by
+  these tools.
+- **Open browser on a tab's server.** A card whose tab serves a web port
+  (e.g. a worktree's Docker Compose app) gets *Open browser* in its
+  right-click menu: a browser sub-tab on that port, named after it. The URL
+  is the template in Preferences → *Open browser on a tab's port at*
+  (`{port}` placeholder, `Preferences::browser_url_template`) when set, else
+  the port's own URL (devcontainer `portUrls`, else
+  `http://127.0.0.1:<port>/`).
+### Changed
+
+- **Restored tabs come back suspended.** Only the tab in view starts at
+  launch; the others start their shell (and resume Claude) when resumed,
+  so launching with many tabs is no longer slow. `restore.rs`
+  builds `PaneData::suspended`; the saver keeps a suspended pane's
+  directory and Claude session.
+- **Grouped tabs are tinted** with a faint wash of the group's color and a
+  bar on their left edge (`TerminalCard.svelte`).
+- **Custom shortcuts editor** is a two-column dialog: the shortcuts on the
+  left (icon, name, summary; reorder with ↑/↓), the selected one's labeled
+  fields on the right (Terminal or Browser). Saving with an unnamed
+  shortcut points at it instead of dropping it (`ShortcutsDialog.svelte`).
+- **Sidebar footer** buttons carry icons (New terminal, Browser, Custom);
+  below 300 px of width only the icons show, names in the tooltips.
+- **About window** credits "Collaboration by ItTheGoat" (`menu.rs`).
+- **Collapsed sidebar** leaves a 36 px rail with the show-sidebar button
+  (panel icon, also on the hide button) instead of a button floating over
+  the tab's corner.
+
+### Fixed
+
+- **Code-block copy button did nothing.** The lifted `.xterm-viewport`
+  (`z-index: 10`, for the custom scrollbar) covered xterm's decoration
+  layer and took the clicks; the button's decoration now sits above it
+  (`z-index: 11`, with a selector that out-ranks xterm.css's own
+  `.xterm-decoration-top-layer` rule, `TerminalView.svelte`).
+
+### Removed
+
+- **Files changed by Claude**: the card's files badge, the Files dialog
+  (`FilesDialog.svelte`), its menu items, the info balloon's "Review &
+  stage" and the `⌘⇧S` shortcut; commands `get_terminal_files`,
+  `stage_terminal_files`, `clear_terminal_files`, `file_diff` and
+  `claude::{shared_files, stage_files, clear_files, file_diff}`. Hooks still
+  record the files a session wrote, for the control socket's `list`
+  (`filesChanged`).
+- **Remote Control button on cards.** The backend still tracks
+  `ClaudeInfo.remote` and keeps `toggle_claude_remote`.
+
 ## [0.4.2] - 2026-10-28
 
 ### Added
@@ -686,6 +824,7 @@ Initial release.
 - macOS-first build (`.dmg` + `.app`); Linux `.deb` + `.AppImage` via local
   build only.
 
+[0.5.0]: https://github.com/ChavePreta/TermPane/releases/tag/v0.5.0
 [0.4.2]: https://github.com/ChavePreta/TermPane/releases/tag/v0.4.2
 [0.4.1]: https://github.com/ChavePreta/TermPane/releases/tag/v0.4.1
 [0.4.0]: https://github.com/ChavePreta/TermPane/releases/tag/v0.4.0

@@ -427,8 +427,7 @@
     const multi = terminal.panes.length > 1;
     const items: MenuItem[] = [];
     const claudeSession = pane?.claude && pane.claude.status !== "ended";
-    const files = pane?.claude?.files.length ?? 0;
-    if (claudeHere || files > 0) {
+    if (claudeHere || claudeSession) {
       const claudeItems: MenuItem[] = [];
       if (claudeSession) {
         claudeItems.push({
@@ -437,11 +436,6 @@
           run: () => api.forkClaudeSession(paneId).catch(report("fork")),
         });
       }
-      claudeItems.push({
-        label: "Files changed by Claude…",
-        hint: keys("⌘⇧S", "Ctrl+Shift+Alt+S"),
-        run: () => uiRequest.set({ kind: "files", terminalId: tid, autoStage: false }),
-      });
       if (claudeHere) {
         claudeItems.push({
           label: "List your prompts…",
@@ -484,10 +478,14 @@
       );
     }
     items.push({
+      label: "Suspend tab",
+      dividerBefore: true,
+      run: () => uiRequest.set({ kind: "suspend", terminalIds: [tid] }),
+    });
+    items.push({
       label: multi ? "Close pane" : "Close tab",
       hint: keys("⌘W", "Ctrl+Shift+W"),
       danger: true,
-      dividerBefore: true,
       run: () => uiRequest.set({ kind: "close", terminalId: tid, paneId }),
     });
     return items;
@@ -1325,7 +1323,14 @@
     font-size: 11.5px;
   }
 
-  /* Copy button xterm draws as a decoration on a code block's top row. */
+  /* Copy button xterm draws as a decoration on a code block's top row. Above
+     the lifted .xterm-viewport (z-index 10), which would take its clicks.
+     Must out-rank xterm.css's `.xterm-screen .xterm-decoration-container
+     .xterm-decoration.xterm-decoration-top-layer` (z-index 7). */
+  :global(.xterm .xterm-screen .xterm-decoration-container .xterm-decoration.code-copy) {
+    z-index: 11;
+  }
+
   :global(.code-copy) {
     display: flex;
     justify-content: flex-end;

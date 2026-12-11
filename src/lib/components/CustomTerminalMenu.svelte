@@ -19,12 +19,14 @@
   async function launch(s: CustomShortcut) {
     open = false;
     try {
-      const snap = await api.openTerminal({
-        cwd: s.cwd,
-        command: s.command,
-        shell: s.shell,
-        name: s.name,
-      });
+      const snap = s.url
+        ? await api.openBrowserTab({ url: s.url, name: s.name })
+        : await api.openTerminal({
+            cwd: s.cwd,
+            command: s.command,
+            shell: s.shell,
+            name: s.name,
+          });
       activeId.set(snap.id);
     } catch (e) {
       console.error("openTerminal (custom) failed:", e);
@@ -70,7 +72,7 @@
           <button
             class="item"
             role="menuitem"
-            title={s.command ?? s.cwd ?? s.name}
+            title={s.url ?? s.command ?? s.cwd ?? s.name}
             onclick={() => launch(s)}
           >
             {s.name}
@@ -90,12 +92,17 @@
   <button
     class="custom-btn"
     class:active={open}
-    title="Custom terminal shortcuts"
+    title="Custom shortcuts"
+    aria-label="Custom shortcuts"
     aria-haspopup="menu"
     aria-expanded={open}
     onclick={toggle}
   >
-    + custom <span class="caret">▾</span>
+    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <polygon points="12 3 14.8 8.8 21 9.6 16.5 14 17.6 20.2 12 17.2 6.4 20.2 7.5 14 3 9.6 9.2 8.8 12 3" />
+    </svg>
+    <span class="footer-label">Custom</span>
+    <span class="caret">▾</span>
   </button>
 </div>
 
@@ -106,6 +113,9 @@
   }
 
   .custom-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     padding: 8px 10px;
     border-radius: 6px;
     color: var(--fg-muted);

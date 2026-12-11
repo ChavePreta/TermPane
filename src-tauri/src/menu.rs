@@ -6,6 +6,9 @@ pub const NEW_WINDOW_ID: &str = "new_window";
 /// Menu id for "Redraw Terminals" — reloads the webview (lossless thanks to
 /// the per-pane backlog replay). Escape hatch for a blank/black window.
 pub const REDRAW_ID: &str = "redraw_terminals";
+/// Menu id for "Restart TermPane" — relaunches the app from disk (picking up
+/// a newly installed build) with its tabs restored.
+pub const RESTART_ID: &str = "restart_app";
 /// Menu id for "Keyboard Shortcuts" — the frontend opens its shortcuts dialog.
 pub const SHORTCUTS_ID: &str = "keyboard_shortcuts";
 
@@ -18,10 +21,11 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .website_label(Some("termpane.com".to_string()))
         .license(Some("PolyForm Internal Use 1.0.0".to_string()))
         .credits(Some(
-            "termpane.com\nPolyForm Internal Use 1.0.0".to_string(),
+            "termpane.com\nPolyForm Internal Use 1.0.0\n\nCollaboration by ItTheGoat".to_string(),
         ))
         .build();
 
+    let restart = MenuItem::with_id(app, RESTART_ID, format!("Restart {}", pkg.name), true, None::<&str>)?;
     let app_submenu = Submenu::with_items(
         app,
         pkg.name.clone(),
@@ -38,6 +42,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &PredefinedMenuItem::hide_others(app, None)?,
             #[cfg(target_os = "macos")]
             &PredefinedMenuItem::separator(app)?,
+            &restart,
             &PredefinedMenuItem::quit(app, None)?,
         ],
     )?;

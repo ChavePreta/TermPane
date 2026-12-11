@@ -1,3 +1,64 @@
+# Release Notes — v0.5.0 (2026-12-11)
+
+Browser tabs Claude can open and debug, tab groups to tame a long sidebar, suspended tabs and a fast launch, drag a tab onto another to nest it, update without losing your tabs (Restart TermPane), fork from the right-click menu, and a copy button on Claude's code blocks that works again.
+
+## ✨ New: Browser tabs
+
+**Browser** at the bottom of the sidebar opens a tab that is a web page, with back, forward, reload and an address bar (type `localhost:5173` or `github.com`). Right-click a card → **New sub-tab browser** to nest one under a tab, and custom shortcuts can open a browser tab on a URL. The tab is named after the page, shows its memory use like any other tab, can be suspended to free it, and comes back after a restart.
+
+It's the system's web engine (WebKit, like Safari), not Chrome: no Chrome extensions or profile.
+
+## ✨ New: Open your app from its tab
+
+When a tab's project is serving a web app — a dev server, or the Docker Compose app of a git worktree — right-click its card → **Open browser** opens it in a sub-tab right under it. To land somewhere specific (a login shortcut, say), set Preferences → **Open browser on a tab's port at**, e.g. `http://127.0.0.1/dev-login/fast/{port}`.
+
+## ✨ New: Claude can open and debug a page
+
+With the Claude Code plugin, Claude can open a browser tab on your app and look at it: read the page, take a screenshot, run JavaScript, list the buttons and fields and click or fill them, wait for something to appear. To chase a bug it turns on **debug mode** for the tab — a red dot next to reload — which records the console, errors and network requests; it's off by default, so nothing extra runs in your pages, and you can switch it off with a click.
+
+## ✨ New: Tab groups
+
+Gather related tabs under a colored header, like tab groups in Chrome. Right-click a card → **Add to new group…**, give it a name and pick a color (a discreet navy by default; every color is muted to sit with the system's look). Click the header to fold the group away; while folded it shows how many tabs it holds and a dot if one of them needs you. Right-click the header to rename, recolor or ungroup it.
+
+Tabs in a group carry a faint tint of its color and a thin bar on the left, so you can tell at a glance where they belong. Drag a group's header to move the whole group up or down the sidebar.
+
+Add more tabs from their right-click menu (**Move to group …**) or drag them in: onto the header to put them at the end, or between the group's tabs. **Remove from group** takes a tab back out. Groups come back with your tabs after a restart.
+
+## ✨ New: Suspend tabs, and a fast launch
+
+Right-click a tab → **Suspend tab** (or **Suspend group** on a group header) to stop everything running in it and free its memory. The tab stays in the sidebar, dimmed. Opening it shows what will come back, pane by pane — the shell's folder, the Claude session it resumes, a browser tab's page, and the command that was running — and **Resume** (or right-click → **Resume tab**) brings it back: its shell starts again in the same folder and its Claude session resumes where it left off. Other commands (a dev server, a build) are listed but not restarted, and TermPane asks before suspending a tab where something is still running.
+
+Launching TermPane is now quick even with many tabs: only the tab you were on starts; the others come back suspended until you resume them.
+
+## ✨ New: Drop a tab on another to nest it
+
+Drag a card onto the name of another card and it becomes its sub-tab. Dropping near a card's top or bottom edge still just moves it there.
+
+## ✨ New: Restart TermPane
+
+**TermPane → Restart TermPane** closes and reopens the app in one step, with your tabs, splits, groups and Claude sessions back where they were (scrollback and running processes don't survive; you're asked first when something is running). Install a new version while you keep working, then restart when it suits you. Building from source? `npm run install-local` builds and installs the new version over the running one.
+
+## ✨ New: Fork from the right-click menu
+
+**Fork session into a sub-tab** is now in a card's right-click menu too, on tabs running Claude.
+
+## Improved
+
+- **Custom shortcuts editor** — roomier, with the list on the left and the selected shortcut's fields on the right.
+- **Narrow sidebar** — the buttons at the bottom shrink to icons instead of wrapping.
+- **Collapsed sidebar** — the button to show it sits in a thin rail of its own, no longer over the tab's corner.
+
+## 🐛 Fixed: Copy button on code blocks
+
+Clicking the copy button next to Claude's code blocks copies the code again; the scrollbar's layer was catching the click.
+
+## Removed
+
+- **Files changed by Claude** (the files badge, the Files dialog and `⌘⇧S`).
+- The **Remote Control** button on cards. `/remote-control` in Claude still works.
+
+---
+
 # Release Notes — v0.4.2 (2026-10-28)
 
 Progress bars for your scripts, right on the card, a Remote Control switch for Claude sessions, and tab and Claude session names that finally stay in sync.

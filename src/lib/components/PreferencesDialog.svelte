@@ -16,6 +16,7 @@
   let bellNotifications = $state(true);
   let restoreSessions = $state(true);
   let editorCommand = $state("");
+  let browserUrlTemplate = $state("");
   let integration = $state<IntegrationStatus | null>(null);
   let integrationBusy = $state(false);
   let integrationMsg = $state<string | null>(null);
@@ -33,6 +34,7 @@
       bellNotifications = p.bellNotifications;
       restoreSessions = p.restoreSessions;
       editorCommand = p.editorCommand;
+      browserUrlTemplate = p.browserUrlTemplate ?? "";
       error = null;
       integrationMsg = null;
       integrationError = null;
@@ -76,6 +78,7 @@
       bellNotifications,
       restoreSessions,
       editorCommand: editorCommand.trim(),
+      browserUrlTemplate: browserUrlTemplate.trim(),
     };
     try {
       await savePreferences(next);
@@ -101,6 +104,7 @@
     bellNotifications = true;
     restoreSessions = true;
     editorCommand = "";
+    browserUrlTemplate = "";
   }
 
   function handleKey(e: KeyboardEvent) {
@@ -211,6 +215,22 @@
           ⌘-click a path like src/app.ts:42 in a terminal to open it. Empty
           uses VS Code (code -g), else the file's default app. Placeholders:
           {"{file}"}, {"{line}"}, {"{col}"}.
+        </small>
+      </div>
+
+      <div class="field">
+        <label for="browser-url">Open browser on a tab's port at</label>
+        <input
+          id="browser-url"
+          type="text"
+          bind:value={browserUrlTemplate}
+          placeholder="http://127.0.0.1/dev-login/fast/{"{port}"}"
+        />
+        <small>
+          Right-click a card → Open browser opens a browser sub-tab on the
+          tab's server. Empty uses the port's own address (the project's
+          devcontainer.json portUrls, else http://127.0.0.1:{"{port}"}/).
+          Placeholder: {"{port}"}.
         </small>
       </div>
 

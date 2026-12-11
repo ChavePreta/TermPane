@@ -4,10 +4,10 @@
   import "$lib/styles/app.css";
   import Sidebar from "$lib/components/Sidebar.svelte";
   import PaneTreeView from "$lib/components/PaneTreeView.svelte";
+  import SuspendedView from "$lib/components/SuspendedView.svelte";
   import ConfirmDialog from "$lib/components/ConfirmDialog.svelte";
   import PreferencesDialog from "$lib/components/PreferencesDialog.svelte";
   import ShortcutsDialog from "$lib/components/ShortcutsDialog.svelte";
-  import FilesDialog from "$lib/components/FilesDialog.svelte";
   import ResumeDialog from "$lib/components/ResumeDialog.svelte";
   import StatusBar from "$lib/components/StatusBar.svelte";
   import KeyboardShortcutsDialog from "$lib/components/KeyboardShortcutsDialog.svelte";
@@ -40,6 +40,7 @@
     onPaneStats,
     onTerminalsReordered,
     onAppCloseRequested,
+    onAppRestartRequested,
     onSystemWoke,
     onPaneClaude,
     onTerminalFocusRequested,
@@ -48,6 +49,7 @@
   } from "$lib/api";
   import { getPaneActions, recoverAllPanes } from "$lib/paneActions";
   import { uiRequest } from "$lib/uiRequests";
+  import { installTabGroups } from "$lib/tabGroups";
   import { preferences, savePreferences } from "$lib/preferences";
   import type { UnlistenFn } from "@tauri-apps/api/event";
 
@@ -58,11 +60,40 @@
   let pending = $state<PendingAction | null>(null);
   let prefsOpen = $state(false);
   let shortcutsOpen = $state(false);
-  let filesFor = $state<string | null>(null);
-  let filesAutoStage = $state(false);
   let resumeOpen = $state(false);
   let keysOpen = $state(false);
   let quitRunning = $state<string[] | null>(null);
+  let restartRunning = $state<string[] | null>(null);
+  let suspendAsk = $state<{ ids: string[]; running: string[] } | null>(null);
+
+  // What suspending would stop: any command except a Claude session sitting
+  // idle (Claude itself resumes).
+  function runningIn(ids: string[]): string[] {
+    const quiet = new Set(["idle", "waiting", "done"]);
+    const out: string[] = [];
+    for (const t of get(terminals)) {
+      if (!ids.includes(t.id) || t.suspended) continue;
+      for (const p of t.panes) {
+        const c = p.claude;
+        if (c && c.status !== "ended") {
+          if (!quiet.has(c.status)) out.push(`${t.label}: Claude is working`);
+        } else if (p.foregroundCommand) {
+          out.push(`${t.label}: ${p.foregroundCommand}`);
+        }
+      }
+    }
+    return out;
+  }
+
+  function suspendTabs(ids: string[]) {
+    api.suspendTerminals(ids).catch((e) => console.error("suspendTerminals:", e));
+  }
+
+  let suspendMessage = $derived.by(() => {
+    if (!suspendAsk) return "";
+    const list = suspendAsk.running.map((r) => `  • ${r}`).join("\n");
+    return `Suspending stops what is running:\n${list}\n\nClaude sessions come back when you open the tab; other commands don't. Suspend anyway?`;
+  });
   let unlisteners: UnlistenFn[] = [];
 
   let quitMessage = $derived.by(() => {
@@ -70,6 +101,13 @@
     const list = quitRunning.map((r) => `  • ${r}`).join("\n");
     const verb = quitRunning.length === 1 ? "command is" : "commands are";
     return `${quitRunning.length} ${verb} still running:\n${list}\n\nQuit anyway?`;
+  });
+
+  let restartMessage = $derived.by(() => {
+    if (!restartRunning || restartRunning.length === 0) return "";
+    const list = restartRunning.map((r) => `  • ${r}`).join("\n");
+    const verb = restartRunning.length === 1 ? "command is" : "commands are";
+    return `${restartRunning.length} ${verb} still running and will stop:\n${list}\n\nTabs, splits, groups and Claude sessions come back after the restart. Restart anyway?`;
   });
 
   let pendingTerminal = $derived(
@@ -121,17 +159,18 @@
     const req = $uiRequest;
     if (!req) return;
     uiRequest.set(null);
-    if (req.kind === "files") {
-      filesAutoStage = req.autoStage;
-      filesFor = req.terminalId;
-    } else {
-      const t = get(terminals).find((x) => x.id === req.terminalId);
-      if (!t) return;
-      pending =
-        t.panes.length > 1
-          ? { kind: "pane", terminalId: t.id, paneId: req.paneId }
-          : { kind: "terminal", terminalId: t.id };
+    if (req.kind === "suspend") {
+      const running = runningIn(req.terminalIds);
+      if (running.length === 0) suspendTabs(req.terminalIds);
+      else suspendAsk = { ids: req.terminalIds, running };
+      return;
     }
+    const t = get(terminals).find((x) => x.id === req.terminalId);
+    if (!t) return;
+    pending =
+      t.panes.length > 1
+        ? { kind: "pane", terminalId: t.id, paneId: req.paneId }
+        : { kind: "terminal", terminalId: t.id };
   });
 
   // Claude moving into a state that wants the user flags the card like a bell
@@ -236,6 +275,9 @@
       await onAppCloseRequested((running) => {
         quitRunning = running;
       }),
+      await onAppRestartRequested((running) => {
+        restartRunning = running;
+      }),
       // A macOS system wake. Repaint every pane from inside a requestAnimationFrame
       // — which only fires once the compositor is painting again — then ack the
       // backend. If the WebContent process died on hibernate, JS never runs this
@@ -257,6 +299,7 @@
       await onPaneContext((c) => terminals.setPaneContext(c)),
     );
 
+    unlisteners.push(await installTabGroups());
     const list = await api.listTerminals();
     terminals.set(list);
     for (const t of list) {
@@ -368,13 +411,6 @@
         api
           .setTerminalUnread(term.id, !term.markedUnread)
           .catch((err) => console.error("setTerminalUnread:", err));
-        return;
-      }
-      if (subShift && e.code === "KeyS") {
-        e.preventDefault();
-        e.stopPropagation();
-        filesAutoStage = true;
-        filesFor = term.id;
         return;
       }
       if (subShift && e.code === "KeyO") {
@@ -553,6 +589,11 @@
   function cancelQuit() {
     quitRunning = null;
   }
+
+  function confirmRestart() {
+    restartRunning = null;
+    api.restartApp().catch((e) => console.error("restart_app:", e));
+  }
 </script>
 
 <main class="app">
@@ -562,26 +603,24 @@
         (pending = { kind: "terminal", terminalId: id })}
       onOpenPreferences={() => (prefsOpen = true)}
       onManageShortcuts={() => (shortcutsOpen = true)}
-      onOpenFiles={(id) => {
-        filesAutoStage = false;
-        filesFor = id;
-      }}
       onOpenResume={() => (resumeOpen = true)}
     />
-  {/if}
-  <section class="content">
-    {#if $sidebarCollapsed}
+  {:else}
+    <div class="sidebar-rail">
       <button
         class="sidebar-reveal"
         title={`Show sidebar (${shortcut($platform, "⌘B", "Ctrl+Shift+B")})`}
         aria-label="Show sidebar"
         onclick={() => sidebarCollapsed.set(false)}
       >
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <polyline points="9 18 15 12 9 6" />
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="2.5" />
+          <line x1="9" y1="4" x2="9" y2="20" />
         </svg>
       </button>
-    {/if}
+    </div>
+  {/if}
+  <section class="content">
     <div class="pane-host">
       {#each $terminals as t (t.id)}
         <div
@@ -589,11 +628,15 @@
           class:active={t.id === $activeId}
           class:broadcast-on={$broadcastEnabled.has(t.id) && t.panes.length >= 2}
         >
-          <PaneTreeView
-            node={t.layout}
-            terminal={t}
-            terminalActive={t.id === $activeId}
-          />
+          {#if t.suspended}
+            <SuspendedView terminal={t} />
+          {:else}
+            <PaneTreeView
+              node={t.layout}
+              terminal={t}
+              terminalActive={t.id === $activeId}
+            />
+          {/if}
         </div>
       {/each}
     </div>
@@ -620,15 +663,32 @@
   onCancel={cancelQuit}
 />
 
+<ConfirmDialog
+  open={suspendAsk !== null}
+  title="Suspend?"
+  message={suspendMessage}
+  confirmLabel="Suspend"
+  cancelLabel="Cancel"
+  onConfirm={() => {
+    if (suspendAsk) suspendTabs(suspendAsk.ids);
+    suspendAsk = null;
+  }}
+  onCancel={() => (suspendAsk = null)}
+/>
+
+<ConfirmDialog
+  open={restartRunning !== null}
+  title="Restart TermPane?"
+  message={restartMessage}
+  confirmLabel="Restart"
+  cancelLabel="Cancel"
+  onConfirm={confirmRestart}
+  onCancel={() => (restartRunning = null)}
+/>
+
 <PreferencesDialog open={prefsOpen} onClose={() => (prefsOpen = false)} />
 
 <ShortcutsDialog open={shortcutsOpen} onClose={() => (shortcutsOpen = false)} />
-
-<FilesDialog
-  terminalId={filesFor}
-  autoStage={filesAutoStage}
-  onClose={() => (filesFor = null)}
-/>
 
 <ResumeDialog open={resumeOpen} onClose={() => (resumeOpen = false)} />
 

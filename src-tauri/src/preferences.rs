@@ -25,6 +25,11 @@ pub struct Preferences {
     /// `{col}` placeholders; empty means `code -g`, then the default app.
     #[serde(default)]
     pub editor_command: String,
+    /// The card's "Open browser" URL for a port: a template with `{port}`;
+    /// empty means the port's own URL (devcontainer `portUrls`, else
+    /// `http://127.0.0.1:<port>/`).
+    #[serde(default)]
+    pub browser_url_template: String,
 }
 
 fn default_schema() -> u32 {
@@ -60,6 +65,7 @@ impl Default for Preferences {
             bell_notifications: default_bell_notifications(),
             restore_sessions: default_restore_sessions(),
             editor_command: String::new(),
+            browser_url_template: String::new(),
         }
     }
 }

@@ -1,5 +1,6 @@
 use crate::model::{
-    ClaudeInfo, GitInfo, LayoutSnapshot, PortInfo, PaneId, PaneSnapshot, SplitDir, TerminalId, TerminalSnapshot,
+    BrowserInfo, ClaudeInfo, GitInfo, LayoutSnapshot, PortInfo, PaneId, PaneSnapshot, SplitDir, TabGroup, TerminalId,
+    TerminalSnapshot,
 };
 use crate::pty::SharedPty;
 use chrono::{DateTime, Utc};
@@ -215,7 +216,13 @@ pub enum RemoveOutcome {
 }
 
 pub struct PaneData {
-    pub pty: SharedPty,
+    /// None while the tab is suspended: no shell runs; `cwd` and
+    /// `resume_session` say how to bring it back.
+    pub pty: Option<SharedPty>,
+    /// Claude session to resume when a suspended pane wakes.
+    pub resume_session: Option<String>,
+    /// The command a suspended pane was running (display only).
+    pub last_command: Option<String>,
     pub foreground_command: Option<String>,
     pub exit_code: Option<i32>,
     pub claude: Option<ClaudeInfo>,
@@ -223,20 +230,37 @@ pub struct PaneData {
     pub ports: Vec<PortInfo>,
     pub dev_container: Option<String>,
     pub cwd: Option<String>,
+    /// A browser pane: never has a PTY, and is not "suspended" for lacking one.
+    pub browser: Option<BrowserInfo>,
 }
 
 impl PaneData {
     pub fn new(pty: SharedPty) -> Self {
+        let mut data = Self::suspended(None, None);
+        data.pty = Some(pty);
+        data
+    }
+
+    pub fn suspended(cwd: Option<String>, resume_session: Option<String>) -> Self {
         Self {
-            pty,
+            pty: None,
+            resume_session,
+            last_command: None,
             foreground_command: None,
             exit_code: None,
             claude: None,
             git: None,
             ports: Vec::new(),
             dev_container: None,
-            cwd: None,
+            cwd,
+            browser: None,
         }
+    }
+
+    pub fn browser(url: String) -> Self {
+        let mut data = Self::suspended(None, None);
+        data.browser = Some(BrowserInfo { url, title: None, debug: false, suspended: false });
+        data
     }
 }
 
@@ -256,9 +280,18 @@ pub struct Terminal {
     /// not the user, so it may follow the Claude session's title. A rename by
     /// the user turns this off.
     pub auto_label: bool,
+    /// Tab group (top-level tabs only; a sub-tab goes with its parent).
+    pub group_id: Option<String>,
 }
 
 impl Terminal {
+    pub fn is_suspended(&self) -> bool {
+        self.panes.values().all(|p| match &p.browser {
+            Some(b) => b.suspended,
+            None => p.pty.is_none(),
+        })
+    }
+
     pub fn snapshot(&self) -> TerminalSnapshot {
         TerminalSnapshot {
             id: self.id.to_string(),
@@ -277,11 +310,16 @@ impl Terminal {
                     ports: data.ports.clone(),
                     dev_container: data.dev_container.clone(),
                     cwd: data.cwd.clone(),
+                    resume_session: data.resume_session.clone(),
+                    last_command: data.last_command.clone(),
+                    browser: data.browser.clone(),
                 })
                 .collect(),
             active_pane: self.active_pane.to_string(),
             parent_id: self.parent_id.map(|p| p.to_string()),
             marked_unread: self.marked_unread,
+            group_id: self.group_id.clone(),
+            suspended: self.is_suspended(),
         }
     }
 }
@@ -291,6 +329,8 @@ pub struct Inner {
     pub terminals: Vec<Terminal>,
     pub active: Option<TerminalId>,
     pub next_label_index: u32,
+    /// Group definitions; members are the terminals whose `group_id` names one.
+    pub groups: Vec<TabGroup>,
 }
 
 pub struct AppState {
@@ -310,6 +350,7 @@ impl AppState {
                 terminals: Vec::new(),
                 active: None,
                 next_label_index: restored.next_label_index,
+                groups: Vec::new(),
             }),
             persist_lock: Mutex::new(()),
         }
@@ -346,6 +387,11 @@ impl AppState {
     pub fn insert(&self, mut terminal: Terminal) {
         let mut g = self.inner.write();
         let id = terminal.id;
+        if terminal.parent_id.is_some()
+            || terminal.group_id.as_ref().is_some_and(|gid| !g.groups.iter().any(|x| &x.id == gid))
+        {
+            terminal.group_id = None;
+        }
         let pos = match terminal.parent_id {
             Some(parent) => match g.terminals.iter().position(|t| t.id == parent) {
                 Some(p) => subtree_end(&g.terminals, p),
@@ -354,7 +400,11 @@ impl AppState {
                     g.terminals.len()
                 }
             },
-            None => g.terminals.len(),
+            None => terminal
+                .group_id
+                .as_deref()
+                .and_then(|gid| group_end(&g.terminals, gid))
+                .unwrap_or(g.terminals.len()),
         };
         g.terminals.insert(pos, terminal);
         if g.active.is_none() {
@@ -455,11 +505,13 @@ impl AppState {
         for t in g.terminals.iter_mut() {
             if t.parent_id == Some(id) {
                 t.parent_id = term.parent_id;
+                t.group_id = term.group_id.clone();
             }
         }
         if g.active == Some(id) {
             g.active = g.terminals.first().map(|t| t.id);
         }
+        prune_groups(&mut g);
         Some(term)
     }
 
@@ -470,9 +522,11 @@ impl AppState {
         &self,
         id: TerminalId,
         parent: Option<TerminalId>,
+        group: Option<String>,
         order: &[TerminalId],
     ) -> bool {
         let mut g = self.inner.write();
+        let group = group.filter(|gid| parent.is_none() && g.groups.iter().any(|x| &x.id == gid));
         if let Some(p) = parent {
             if p == id || is_descendant(&g.terminals, p, id) {
                 return false;
@@ -485,6 +539,7 @@ impl AppState {
             return false;
         };
         t.parent_id = parent;
+        t.group_id = group;
         if order.len() == g.terminals.len() {
             let mut reordered = Vec::with_capacity(order.len());
             for oid in order {
@@ -496,7 +551,204 @@ impl AppState {
             g.terminals = reordered;
         }
         normalize_tree_order(&mut g.terminals);
+        prune_groups(&mut g);
         true
+    }
+
+    // --- Suspend / resume -------------------------------------------------------
+
+    /// The directory a suspended pane comes back in (or a live pane's last
+    /// known one).
+    pub fn stored_cwd_of(&self, pane_id: PaneId) -> Option<String> {
+        let g = self.inner.read();
+        g.terminals.iter().find_map(|t| t.panes.get(&pane_id)).and_then(|p| p.cwd.clone())
+    }
+
+    /// Takes the PTYs out of a terminal's panes, keeping for each the
+    /// directory and Claude session to come back to (`resume` maps pane →
+    /// (cwd, session)). Returns the PTYs for the caller to kill.
+    pub fn suspend_terminal(
+        &self,
+        id: TerminalId,
+        resume: &HashMap<PaneId, (Option<String>, Option<String>)>,
+    ) -> Vec<SharedPty> {
+        let mut g = self.inner.write();
+        let Some(t) = g.terminals.iter_mut().find(|t| t.id == id) else {
+            return Vec::new();
+        };
+        let mut ptys = Vec::new();
+        for (pid, p) in t.panes.iter_mut() {
+            let Some(pty) = p.pty.take() else { continue };
+            ptys.push(pty);
+            if let Some((cwd, session)) = resume.get(pid) {
+                if cwd.is_some() {
+                    p.cwd = cwd.clone();
+                }
+                p.resume_session = session.clone();
+            }
+            // A Claude session comes back through `resume_session` instead.
+            p.last_command = p.foreground_command.take().filter(|_| p.resume_session.is_none());
+            p.exit_code = None;
+            p.claude = None;
+            p.ports.clear();
+        }
+        ptys
+    }
+
+    /// The panes of a suspended terminal and how to bring each back.
+    pub fn resume_plan(&self, id: TerminalId) -> Vec<(PaneId, Option<String>, Option<String>)> {
+        let g = self.inner.read();
+        let Some(t) = g.terminals.iter().find(|t| t.id == id) else {
+            return Vec::new();
+        };
+        t.panes
+            .iter()
+            .filter(|(_, p)| p.pty.is_none() && p.browser.is_none())
+            .map(|(pid, p)| (*pid, p.cwd.clone(), p.resume_session.clone()))
+            .collect()
+    }
+
+    /// Gives a suspended pane its new PTY. Returns false (and the caller kills
+    /// the PTY) if the pane is gone or already running.
+    pub fn attach_pty(&self, pane_id: PaneId, pty: SharedPty) -> bool {
+        let mut g = self.inner.write();
+        for t in g.terminals.iter_mut() {
+            if let Some(p) = t.panes.get_mut(&pane_id) {
+                if p.pty.is_some() {
+                    return false;
+                }
+                p.pty = Some(pty);
+                p.resume_session = None;
+                p.last_command = None;
+                return true;
+            }
+        }
+        false
+    }
+
+    // --- Tab groups -----------------------------------------------------------
+
+    pub fn groups(&self) -> Vec<TabGroup> {
+        self.inner.read().groups.clone()
+    }
+
+    /// Starts a group holding `terminal` (made top level first).
+    pub fn create_group(&self, terminal: TerminalId, name: String, color: String) -> Option<String> {
+        let mut g = self.inner.write();
+        let t = g.terminals.iter_mut().find(|t| t.id == terminal)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        t.parent_id = None;
+        t.group_id = Some(id.clone());
+        g.groups.push(TabGroup {
+            id: id.clone(),
+            name,
+            color,
+            collapsed: false,
+        });
+        normalize_tree_order(&mut g.terminals);
+        prune_groups(&mut g);
+        Some(id)
+    }
+
+    /// Restores a saved group definition (members are set on their terminals).
+    pub fn add_group(&self, group: TabGroup) {
+        self.inner.write().groups.push(group);
+    }
+
+    pub fn update_group(
+        &self,
+        id: &str,
+        name: Option<String>,
+        color: Option<String>,
+        collapsed: Option<bool>,
+    ) -> bool {
+        let mut g = self.inner.write();
+        let Some(group) = g.groups.iter_mut().find(|x| x.id == id) else {
+            return false;
+        };
+        if let Some(n) = name {
+            group.name = n;
+        }
+        if let Some(c) = color {
+            group.color = c;
+        }
+        if let Some(c) = collapsed {
+            group.collapsed = c;
+        }
+        true
+    }
+
+    /// Puts a tab (with its sub-tabs) at the end of `group`, or with None takes
+    /// it out of its group, right after the group's tabs.
+    pub fn set_terminal_group(&self, id: TerminalId, group: Option<String>) -> bool {
+        let mut g = self.inner.write();
+        let Some(pos) = g.terminals.iter().position(|t| t.id == id) else {
+            return false;
+        };
+        let target = match group {
+            Some(gid) => {
+                if !g.groups.iter().any(|x| x.id == gid) {
+                    return false;
+                }
+                Some(gid)
+            }
+            None => None,
+        };
+        let anchor = target.clone().or_else(|| g.terminals[pos].group_id.clone());
+        let end = subtree_end(&g.terminals, pos);
+        let mut block: Vec<Terminal> = g.terminals.drain(pos..end).collect();
+        block[0].parent_id = None;
+        block[0].group_id = target;
+        let at = anchor
+            .as_deref()
+            .and_then(|gid| group_end(&g.terminals, gid))
+            .unwrap_or(pos.min(g.terminals.len()));
+        g.terminals.splice(at..at, block);
+        normalize_tree_order(&mut g.terminals);
+        prune_groups(&mut g);
+        true
+    }
+
+    /// Moves a whole group (its tabs with their sub-tabs) to just before the
+    /// top-level tab `before` (None = the end).
+    pub fn move_group(&self, id: &str, before: Option<TerminalId>) -> bool {
+        let mut g = self.inner.write();
+        if !g.groups.iter().any(|x| x.id == id) {
+            return false;
+        }
+        let mut block = Vec::new();
+        let mut rest = Vec::new();
+        let mut in_group = false;
+        for t in std::mem::take(&mut g.terminals) {
+            if t.parent_id.is_none() {
+                in_group = t.group_id.as_deref() == Some(id);
+            }
+            if in_group {
+                block.push(t);
+            } else {
+                rest.push(t);
+            }
+        }
+        let at = before
+            .and_then(|b| rest.iter().position(|t| t.id == b))
+            .unwrap_or(rest.len());
+        rest.splice(at..at, block);
+        g.terminals = rest;
+        normalize_tree_order(&mut g.terminals);
+        true
+    }
+
+    /// Dissolves a group; its tabs stay where they are.
+    pub fn ungroup(&self, id: &str) -> bool {
+        let mut g = self.inner.write();
+        let before = g.groups.len();
+        g.groups.retain(|x| x.id != id);
+        for t in g.terminals.iter_mut() {
+            if t.group_id.as_deref() == Some(id) {
+                t.group_id = None;
+            }
+        }
+        g.groups.len() != before
     }
 
     pub fn terminal_order(&self) -> Vec<String> {
@@ -600,11 +852,80 @@ impl AppState {
             .map(|t| t.snapshot())
     }
 
+    /// Marks a tab's browser panes suspended (or not); returns the panes that
+    /// changed.
+    pub fn set_browsers_suspended(&self, id: TerminalId, suspended: bool) -> Vec<PaneId> {
+        let mut g = self.inner.write();
+        let Some(t) = g.terminals.iter_mut().find(|t| t.id == id) else {
+            return Vec::new();
+        };
+        let mut changed = Vec::new();
+        for (pid, p) in t.panes.iter_mut() {
+            if let Some(b) = p.browser.as_mut().filter(|b| b.suspended != suspended) {
+                b.suspended = suspended;
+                b.debug = false;
+                changed.push(*pid);
+            }
+        }
+        changed
+    }
+
+    /// Browser panes whose webview may be live (their tab isn't suspended).
+    pub fn live_browser_panes(&self) -> Vec<(TerminalId, PaneId)> {
+        let g = self.inner.read();
+        let mut out = Vec::new();
+        for t in &g.terminals {
+            for (pid, p) in &t.panes {
+                if p.browser.as_ref().is_some_and(|b| !b.suspended) {
+                    out.push((t.id, *pid));
+                }
+            }
+        }
+        out
+    }
+
+    pub fn browser_of(&self, pane_id: PaneId) -> Option<BrowserInfo> {
+        let g = self.inner.read();
+        g.terminals
+            .iter()
+            .find_map(|t| t.panes.get(&pane_id))
+            .and_then(|p| p.browser.clone())
+    }
+
+    /// Records where a browser pane is (after a page load or a title change).
+    /// Returns the tab when something changed.
+    pub fn update_browser(
+        &self,
+        pane_id: PaneId,
+        update: impl FnOnce(&mut BrowserInfo),
+    ) -> Option<TerminalId> {
+        let mut g = self.inner.write();
+        for t in g.terminals.iter_mut() {
+            if let Some(info) = t.panes.get_mut(&pane_id).and_then(|p| p.browser.as_mut()) {
+                let before = info.clone();
+                update(info);
+                let mut changed = *info != before;
+                // A tab that is only this browser, named by TermPane, shows
+                // the page's title.
+                if let (true, LayoutNode::Leaf(_), Some(title)) =
+                    (t.auto_label, &t.layout, info.title.clone())
+                {
+                    if t.label != title {
+                        t.label = title;
+                        changed = true;
+                    }
+                }
+                return changed.then_some(t.id);
+            }
+        }
+        None
+    }
+
     pub fn pty_of(&self, pane_id: PaneId) -> Option<SharedPty> {
         let g = self.inner.read();
         for t in &g.terminals {
             if let Some(p) = t.panes.get(&pane_id) {
-                return Some(p.pty.clone());
+                return p.pty.clone();
             }
         }
         None
@@ -615,14 +936,14 @@ impl AppState {
         &self,
         pane_id: PaneId,
         new_pane_id: PaneId,
-        new_pty: SharedPty,
+        new_pane: PaneData,
         dir: SplitDir,
     ) -> Option<TerminalId> {
         let mut g = self.inner.write();
         for t in g.terminals.iter_mut() {
             if t.panes.contains_key(&pane_id) {
                 if t.layout.split_at(pane_id, new_pane_id, dir) {
-                    t.panes.insert(new_pane_id, PaneData::new(new_pty));
+                    t.panes.insert(new_pane_id, new_pane);
                     t.active_pane = new_pane_id;
                     return Some(t.id);
                 }
@@ -713,7 +1034,7 @@ impl AppState {
         let g = self.inner.read();
         for t in &g.terminals {
             if let Some(p) = t.panes.get(&pane_id) {
-                return p.pty.shell_pid;
+                return p.pty.as_ref().and_then(|pty| pty.shell_pid);
             }
         }
         None
@@ -724,7 +1045,9 @@ impl AppState {
         let mut out = Vec::new();
         for t in &g.terminals {
             for (pid, p) in &t.panes {
-                out.push((t.id, *pid, p.pty.shell_pid, p.pty.foreground_pgid()));
+                if let Some(pty) = &p.pty {
+                    out.push((t.id, *pid, pty.shell_pid, pty.foreground_pgid()));
+                }
             }
         }
         out
@@ -794,7 +1117,7 @@ impl AppState {
         t.layout
             .leaves()
             .into_iter()
-            .filter_map(|pid| t.panes.get(&pid).map(|p| p.pty.clone()))
+            .filter_map(|pid| t.panes.get(&pid).and_then(|p| p.pty.clone()))
             .collect()
     }
 
@@ -844,9 +1167,11 @@ impl AppState {
         for t in g.terminals.iter_mut() {
             if t.parent_id == Some(source_terminal_id) {
                 t.parent_id = source.parent_id;
+                t.group_id = source.group_id.clone();
             }
         }
         normalize_tree_order(&mut g.terminals);
+        prune_groups(&mut g);
 
         if g.active == Some(source_terminal_id) {
             g.active = Some(target_terminal_id);
@@ -918,6 +1243,7 @@ impl AppState {
             parent_id: g.terminals[source_pos].parent_id,
             marked_unread: false,
             auto_label: true,
+            group_id: g.terminals[source_pos].group_id.clone(),
         };
 
         // A sibling of the source: right after the source's whole subtree.
@@ -937,6 +1263,21 @@ fn subtree_end(terminals: &[Terminal], pos: usize) -> usize {
         end += 1;
     }
     end
+}
+
+/// Index just past the last tab (and its subtree) of `group`.
+fn group_end(terminals: &[Terminal], group: &str) -> Option<usize> {
+    let last = terminals
+        .iter()
+        .rposition(|t| t.parent_id.is_none() && t.group_id.as_deref() == Some(group))?;
+    Some(subtree_end(terminals, last))
+}
+
+/// Drops group definitions no tab belongs to any more.
+fn prune_groups(g: &mut Inner) {
+    let used: std::collections::HashSet<String> =
+        g.terminals.iter().filter_map(|t| t.group_id.clone()).collect();
+    g.groups.retain(|x| used.contains(&x.id));
 }
 
 /// Whether `id` sits somewhere below `ancestor`.
@@ -987,5 +1328,33 @@ fn normalize_tree_order(terminals: &mut Vec<Terminal>) {
             out.push(t);
         }
     }
-    *terminals = out;
+    // A group's tabs stay together: each top-level block joins the first block
+    // of its group, in their relative order.
+    let mut blocks: Vec<Vec<Terminal>> = Vec::new();
+    for mut t in out {
+        if t.parent_id.is_some() {
+            t.group_id = None;
+            match blocks.last_mut() {
+                Some(block) => block.push(t),
+                None => blocks.push(vec![t]),
+            }
+        } else {
+            blocks.push(vec![t]);
+        }
+    }
+    let mut slots: Vec<Option<Vec<Terminal>>> = blocks.into_iter().map(Some).collect();
+    let mut result = Vec::with_capacity(slots.len());
+    for i in 0..slots.len() {
+        let Some(block) = slots[i].take() else { continue };
+        let group = block[0].group_id.clone();
+        result.extend(block);
+        if let Some(gid) = group {
+            for slot in slots.iter_mut().skip(i + 1) {
+                if slot.as_ref().is_some_and(|b| b[0].group_id.as_deref() == Some(gid.as_str())) {
+                    result.extend(slot.take().unwrap());
+                }
+            }
+        }
+    }
+    *terminals = result;
 }

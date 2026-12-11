@@ -109,7 +109,8 @@ fn spawn_watchdog(app: AppHandle, watch: Arc<WakeWatch>) {
 #[cfg(target_os = "macos")]
 fn reload_all_webviews(app: &AppHandle) {
     use tauri::Manager;
-    for window in app.webview_windows().into_values() {
+    // Only TermPane's own page (browser panes are separate webviews).
+    if let Some(window) = app.get_webview("main") {
         // `with_webview` runs the closure on the main thread, which is where
         // `-[WKWebView reload]` must be called from.
         let _ = window.with_webview(|platform| unsafe {

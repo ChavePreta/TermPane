@@ -15,6 +15,10 @@ pub struct CustomShortcut {
     pub command: Option<String>,
     #[serde(default)]
     pub shell: Option<String>,
+    /// Set for a browser shortcut: opens a browser tab on this URL instead
+    /// of a terminal (cwd/command/shell are then ignored).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -63,6 +67,7 @@ pub fn sanitize(mut s: Shortcuts) -> Shortcuts {
         item.cwd = clean_opt(item.cwd.take());
         item.command = clean_opt(item.command.take());
         item.shell = clean_opt(item.shell.take());
+        item.url = clean_opt(item.url.take());
         !item.name.is_empty()
     });
     s

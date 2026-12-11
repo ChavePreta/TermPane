@@ -8,6 +8,8 @@ export interface CustomShortcut {
   cwd?: string | null;
   command?: string | null;
   shell?: string | null;
+  /** Set for a browser shortcut (opens a browser tab on this URL). */
+  url?: string | null;
 }
 
 export interface Shortcuts {

@@ -11,6 +11,7 @@ export interface Preferences {
   bellNotifications: boolean;
   restoreSessions: boolean;
   editorCommand: string;
+  browserUrlTemplate: string;
 }
 
 const DEFAULT: Preferences = {
@@ -23,6 +24,7 @@ const DEFAULT: Preferences = {
   bellNotifications: true,
   restoreSessions: true,
   editorCommand: "",
+  browserUrlTemplate: "",
 };
 
 const internal = writable<Preferences>(DEFAULT);

@@ -7,10 +7,11 @@
 //! it is claimed (restored into this window) and deleted. A live second window
 //! keeps its lock, so its tabs are never duplicated.
 //!
-//! Restored panes get a fresh shell in the saved directory; a pane that was
-//! running Claude Code gets `claude --resume <session>` typed into it.
+//! Restored tabs come back suspended (no shell yet); opening one starts a shell
+//! in each pane's saved directory, typing `claude --resume <session>` into a
+//! pane that was running Claude Code.
 
-use crate::model::{SplitDir, TerminalId};
+use crate::model::{SplitDir, TabGroup, TerminalId};
 use crate::state::{AppState, LayoutNode, PaneData, Terminal};
 use chrono::Utc;
 use nix::fcntl::{Flock, FlockArg};
@@ -27,6 +28,16 @@ use tauri::{AppHandle, Manager};
 pub struct SavedWorkspace {
     pub terminals: Vec<SavedTerminal>,
     pub active: Option<usize>,
+    #[serde(default)]
+    pub groups: Vec<SavedGroup>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedGroup {
+    pub name: String,
+    pub color: String,
+    pub collapsed: bool,
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -38,6 +49,9 @@ pub struct SavedTerminal {
     pub marked_unread: bool,
     #[serde(default = "default_true")]
     pub auto_label: bool,
+    /// Index into `SavedWorkspace::groups`.
+    #[serde(default)]
+    pub group: Option<usize>,
     pub layout: SavedLayout,
 }
 
@@ -51,6 +65,10 @@ pub enum SavedLayout {
     Leaf {
         cwd: Option<String>,
         claude_session: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        browser_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_command: Option<String>,
         #[serde(skip)]
         shell_pid: Option<u32>,
     },
@@ -66,6 +84,38 @@ fn sessions_dir() -> Option<PathBuf> {
 }
 
 static OWN_LOCK: OnceLock<Flock<File>> = OnceLock::new();
+static SAVE_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+fn write_snapshot(state: &AppState, path: &std::path::Path) -> Option<String> {
+    let json = serde_json::to_string_pretty(&capture(state)).ok()?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, &json).and_then(|_| std::fs::rename(&tmp, path)).ok()?;
+    Some(json)
+}
+
+/// Writes this instance's tabs right away (before a restart, so the last few
+/// seconds of changes are not lost).
+pub fn save_now(state: &AppState) {
+    if let Some(path) = SAVE_PATH.get() {
+        let _ = write_snapshot(state, path);
+    }
+}
+
+/// Waits (bounded) until the instance `pid` has released its session lock,
+/// i.e. has exited, so its tabs can be claimed.
+pub fn wait_for_instance_exit(pid: u32, timeout: Duration) {
+    let Some(dir) = sessions_dir() else { return };
+    let path = dir.join(format!("{pid}.lock"));
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        let Ok(f) = File::options().read(true).write(true).open(&path) else { return };
+        if Flock::lock(f, FlockArg::LockExclusiveNonblock).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    tracing::warn!("previous instance {pid} still holds its session lock");
+}
 
 /// Takes this instance's lock and starts the background saver.
 pub fn start_saver(app: AppHandle) {
@@ -80,31 +130,34 @@ pub fn start_saver(app: AppHandle) {
         }
     }
     let path = dir.join(format!("{pid}.json"));
+    let _ = SAVE_PATH.set(path.clone());
     std::thread::Builder::new()
         .name("session-saver".into())
         .spawn(move || {
             let mut last: Option<String> = None;
             loop {
                 std::thread::sleep(Duration::from_secs(3));
-                let ws = capture(&app.state::<AppState>());
-                let Ok(json) = serde_json::to_string_pretty(&ws) else { continue };
+                let state = app.state::<AppState>();
+                let Ok(json) = serde_json::to_string_pretty(&capture(&state)) else { continue };
                 if last.as_deref() == Some(json.as_str()) {
                     continue;
                 }
-                let tmp = path.with_extension("json.tmp");
-                if std::fs::write(&tmp, &json).and_then(|_| std::fs::rename(&tmp, &path)).is_ok() {
-                    last = Some(json);
-                }
+                last = write_snapshot(&state, &path);
             }
         })
         .expect("failed to start session saver");
 }
 
 fn capture(state: &AppState) -> SavedWorkspace {
+    let groups = state.groups();
     let mut ws = state.with_terminals(|terminals, active| {
         let index: HashMap<TerminalId, usize> =
             terminals.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
         SavedWorkspace {
+            groups: groups
+                .iter()
+                .map(|g| SavedGroup { name: g.name.clone(), color: g.color.clone(), collapsed: g.collapsed })
+                .collect(),
             terminals: terminals
                 .iter()
                 .map(|t| SavedTerminal {
@@ -112,6 +165,10 @@ fn capture(state: &AppState) -> SavedWorkspace {
                     parent: t.parent_id.and_then(|p| index.get(&p).copied()),
                     marked_unread: t.marked_unread,
                     auto_label: t.auto_label,
+                    group: t
+                        .group_id
+                        .as_deref()
+                        .and_then(|gid| groups.iter().position(|g| g.id == gid)),
                     layout: save_layout(&t.layout, t),
                 })
                 .collect(),
@@ -129,10 +186,21 @@ fn save_layout(node: &LayoutNode, t: &Terminal) -> SavedLayout {
         LayoutNode::Leaf(id) => {
             let pane = t.panes.get(id);
             let live = pane.and_then(|p| p.claude.as_ref()).filter(|c| c.is_live());
+            let suspended = pane.filter(|p| p.pty.is_none());
             SavedLayout::Leaf {
-                cwd: live.and_then(|c| c.cwd.clone()),
-                claude_session: live.map(|c| c.session_id.clone()),
-                shell_pid: pane.and_then(|p| p.pty.shell_pid),
+                cwd: live
+                    .and_then(|c| c.cwd.clone())
+                    .or_else(|| suspended.and_then(|p| p.cwd.clone())),
+                claude_session: live
+                    .map(|c| c.session_id.clone())
+                    .or_else(|| suspended.and_then(|p| p.resume_session.clone())),
+                browser_url: pane.and_then(|p| p.browser.as_ref()).map(|b| b.url.clone()),
+                last_command: match (suspended, live) {
+                    (Some(p), _) => p.last_command.clone(),
+                    (None, None) => pane.and_then(|p| p.foreground_command.clone()),
+                    (None, Some(_)) => None,
+                },
+                shell_pid: pane.and_then(|p| p.pty.as_ref()).and_then(|pty| pty.shell_pid),
             }
         }
         LayoutNode::Split { dir, children, ratios } => SavedLayout::Split {
@@ -195,10 +263,19 @@ pub fn restore(app: &AppHandle, workspaces: Vec<SavedWorkspace>) -> usize {
     let mut restored = 0;
     let mut first_active: Option<TerminalId> = None;
     for ws in workspaces {
+        let group_ids: Vec<String> = ws
+            .groups
+            .into_iter()
+            .map(|g| {
+                let id = uuid::Uuid::new_v4().to_string();
+                state.add_group(TabGroup { id: id.clone(), name: g.name, color: g.color, collapsed: g.collapsed });
+                id
+            })
+            .collect();
         let mut ids: Vec<Option<TerminalId>> = Vec::with_capacity(ws.terminals.len());
         for (i, saved) in ws.terminals.into_iter().enumerate() {
             let mut panes = HashMap::new();
-            let Some(layout) = build_layout(app, &saved.layout, &mut panes) else {
+            let Some(layout) = build_layout(&saved.layout, &mut panes) else {
                 ids.push(None);
                 continue;
             };
@@ -214,6 +291,7 @@ pub fn restore(app: &AppHandle, workspaces: Vec<SavedWorkspace>) -> usize {
                 parent_id: saved.parent.and_then(|p| ids.get(p).copied().flatten()),
                 marked_unread: saved.marked_unread,
                 auto_label: saved.auto_label,
+                group_id: saved.group.and_then(|g| group_ids.get(g).cloned()),
             });
             if first_active.is_none() && ws.active == Some(i) {
                 first_active = Some(id);
@@ -229,24 +307,31 @@ pub fn restore(app: &AppHandle, workspaces: Vec<SavedWorkspace>) -> usize {
 }
 
 fn build_layout(
-    app: &AppHandle,
     saved: &SavedLayout,
     panes: &mut HashMap<crate::model::PaneId, PaneData>,
 ) -> Option<LayoutNode> {
     match saved {
-        SavedLayout::Leaf { cwd, claude_session, .. } => {
+        // Suspended: the shell starts when the tab is first opened.
+        SavedLayout::Leaf { browser_url: Some(url), .. } => {
             let pane_id = crate::model::PaneId::new();
-            let cwd = cwd.as_deref().filter(|c| std::path::Path::new(c).is_dir());
-            let pty = crate::commands::spawn_pty(app, pane_id, cwd, None).ok()?;
-            if let Some(session) = claude_session {
-                pty.set_startup_command(format!("claude --resume {session}"));
+            let mut data = PaneData::browser(url.clone());
+            if let Some(b) = data.browser.as_mut() {
+                b.suspended = true;
             }
-            panes.insert(pane_id, PaneData::new(pty));
+            panes.insert(pane_id, data);
+            Some(LayoutNode::Leaf(pane_id))
+        }
+        SavedLayout::Leaf { cwd, claude_session, last_command, .. } => {
+            let pane_id = crate::model::PaneId::new();
+            let cwd = cwd.clone().filter(|c| std::path::Path::new(c).is_dir());
+            let mut data = PaneData::suspended(cwd, claude_session.clone());
+            data.last_command = last_command.clone();
+            panes.insert(pane_id, data);
             Some(LayoutNode::Leaf(pane_id))
         }
         SavedLayout::Split { dir, ratios, children } => {
             let built: Vec<LayoutNode> =
-                children.iter().filter_map(|c| build_layout(app, c, panes)).collect();
+                children.iter().filter_map(|c| build_layout(c, panes)).collect();
             match built.len() {
                 0 => None,
                 1 => built.into_iter().next(),

@@ -85,6 +85,13 @@ export interface BackgroundOutput {
   active: boolean;
 }
 
+export interface BrowserInfo {
+  url: string;
+  title: string | null;
+  /** An agent is capturing this page's console and network. */
+  debug: boolean;
+}
+
 export interface PaneSnapshot {
   id: string;
   foregroundCommand: string | null;
@@ -94,6 +101,10 @@ export interface PaneSnapshot {
   ports: PortInfo[];
   devContainer: string | null;
   cwd: string | null;
+  resumeSession: string | null;
+  /** What a suspended pane was running (shown, not re-run). */
+  lastCommand: string | null;
+  browser: BrowserInfo | null;
   memoryBytes?: number;
 }
 
@@ -106,26 +117,21 @@ export interface TerminalSnapshot {
   activePane: string;
   parentId: string | null;
   markedUnread: boolean;
+  groupId: string | null;
+  suspended: boolean;
+}
+
+export interface TabGroup {
+  id: string;
+  name: string;
+  color: string;
+  collapsed: boolean;
 }
 
 export interface PaneClaudeChanged {
   terminalId: string;
   paneId: string;
   claude: ClaudeInfo | null;
-}
-
-export interface SessionFiles {
-  paneId: string;
-  sessionId: string;
-  live: boolean;
-  files: string[];
-  shared: string[];
-}
-
-export interface StageResult {
-  staged: string[];
-  shared: string[];
-  errors: string[];
 }
 
 export interface ClaudeSession {
@@ -180,6 +186,20 @@ export const api = {
     invoke<void>("close_terminal", { terminalId }),
   splitPane: (paneId: string, direction: SplitDir) =>
     invoke<TerminalSnapshot>("split_pane", { paneId, direction }),
+  openBrowserTab: (opts: { url?: string | null; name?: string | null; parentId?: string | null } = {}) =>
+    invoke<TerminalSnapshot>("open_browser_tab", {
+      url: opts.url ?? null,
+      name: opts.name ?? null,
+      parentId: opts.parentId ?? null,
+    }),
+  browserPlace: (paneId: string, rect: [number, number, number, number] | null) =>
+    invoke<void>("browser_place", { paneId, rect }),
+  browserNavigate: (paneId: string, url: string) =>
+    invoke<void>("browser_navigate", { paneId, url }),
+  browserSetDebug: (paneId: string, enabled: boolean) =>
+    invoke<void>("browser_set_debug", { paneId, enabled }),
+  browserGo: (paneId: string, action: "back" | "forward" | "reload" | "focus") =>
+    invoke<void>("browser_go", { paneId, action }),
   closePane: (paneId: string) => invoke<void>("close_pane", { paneId }),
   focusPane: (paneId: string) => invoke<void>("focus_pane", { paneId }),
   writeInput: (paneId: string, data: string) =>
@@ -189,6 +209,9 @@ export const api = {
   setLayoutRatios: (terminalId: string, path: number[], ratios: number[]) =>
     invoke<void>("set_layout_ratios", { terminalId, path, ratios }),
   activeTerminal: () => invoke<string | null>("active_terminal"),
+  suspendTerminals: (terminalIds: string[]) =>
+    invoke<void>("suspend_terminals", { terminalIds }),
+  resumeTerminal: (terminalId: string) => invoke<void>("resume_terminal", { terminalId }),
   setActiveTerminal: (terminalId: string) =>
     invoke<void>("set_active_terminal", { terminalId }),
   renameTerminal: (terminalId: string, label: string) =>
@@ -215,25 +238,39 @@ export const api = {
     invoke<void>("write_input_broadcast", { terminalId, data }),
   getPlatform: () => invoke<string>("get_platform"),
   quitApp: () => invoke<void>("quit_app"),
+  restartApp: () => invoke<void>("restart_app"),
   ackWoke: (generation: number) => invoke<void>("ack_woke", { generation }),
-  moveTerminal: (terminalId: string, parentId: string | null, order: string[]) =>
-    invoke<void>("move_terminal", { terminalId, parentId, order }),
+  moveTerminal: (
+    terminalId: string,
+    parentId: string | null,
+    groupId: string | null,
+    order: string[],
+  ) => invoke<void>("move_terminal", { terminalId, parentId, groupId, order }),
+  listTabGroups: () => invoke<TabGroup[]>("list_tab_groups"),
+  createTabGroup: (terminalId: string, name: string, color: string) =>
+    invoke<string>("create_tab_group", { terminalId, name, color }),
+  updateTabGroup: (
+    groupId: string,
+    change: { name?: string; color?: string; collapsed?: boolean },
+  ) =>
+    invoke<void>("update_tab_group", {
+      groupId,
+      name: change.name ?? null,
+      color: change.color ?? null,
+      collapsed: change.collapsed ?? null,
+    }),
+  setTerminalGroup: (terminalId: string, groupId: string | null) =>
+    invoke<void>("set_terminal_group", { terminalId, groupId }),
+  ungroupTabGroup: (groupId: string) => invoke<void>("ungroup_tab_group", { groupId }),
+  moveTabGroup: (groupId: string, beforeId: string | null) =>
+    invoke<void>("move_tab_group", { groupId, beforeId }),
   setTerminalUnread: (terminalId: string, unread: boolean) =>
     invoke<void>("set_terminal_unread", { terminalId, unread }),
   getPaneBacklog: (paneId: string) =>
     invoke<{ data: string; end: number }>("get_pane_backlog", { paneId }),
-  getTerminalFiles: (terminalId: string) =>
-    invoke<SessionFiles[]>("get_terminal_files", { terminalId }),
-  stageTerminalFiles: (terminalId: string) =>
-    invoke<StageResult>("stage_terminal_files", { terminalId }),
-  clearTerminalFiles: (terminalId: string) =>
-    invoke<void>("clear_terminal_files", { terminalId }),
   listClaudeSessions: () => invoke<ClaudeSession[]>("list_claude_sessions"),
   readBackgroundOutput: (paneId: string, taskId: string) =>
     invoke<BackgroundOutput>("read_background_output", { paneId, taskId }),
-  toggleClaudeRemote: (paneId: string) =>
-    invoke<void>("toggle_claude_remote", { paneId }),
-  fileDiff: (path: string) => invoke<string>("file_diff", { path }),
   openPath: (paneId: string, path: string, line?: number, col?: number) =>
     invoke<void>("open_path", { paneId, path, line: line ?? null, col: col ?? null }),
   setBadgeCount: (count: number) => invoke<void>("set_badge_count", { count }),
@@ -302,6 +339,12 @@ export function onTerminalsReordered(
   return listen<string[]>("terminals:reordered", (e) => handler(e.payload));
 }
 
+export function onTabGroupsChanged(
+  handler: (groups: TabGroup[]) => void,
+): Promise<UnlistenFn> {
+  return listen<TabGroup[]>("tab-groups:changed", (e) => handler(e.payload));
+}
+
 export function onPaneStats(
   handler: (stats: PaneStat[]) => void,
 ): Promise<UnlistenFn> {
@@ -312,6 +355,14 @@ export function onAppCloseRequested(
   handler: (running: string[]) => void,
 ): Promise<UnlistenFn> {
   return listen<string[]>("app:close-requested", (e) => handler(e.payload));
+}
+
+// "Restart TermPane" while commands run: the payload lists them for the
+// confirmation; confirming calls `restartApp`.
+export function onAppRestartRequested(
+  handler: (running: string[]) => void,
+): Promise<UnlistenFn> {
+  return listen<string[]>("app:restart-requested", (e) => handler(e.payload));
 }
 
 // Emitted by the backend on a macOS system wake. The payload is the wake

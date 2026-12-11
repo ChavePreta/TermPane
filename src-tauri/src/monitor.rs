@@ -70,7 +70,8 @@ fn tick(
 ) -> anyhow::Result<()> {
     let state = app.state::<AppState>();
     let panes = state.all_pane_ids();
-    if panes.is_empty() {
+    let browsers = state.live_browser_panes();
+    if panes.is_empty() && browsers.is_empty() {
         return Ok(());
     }
 
@@ -119,6 +120,19 @@ fn tick(
                 pane_id: pane_id.to_string(),
                 memory_bytes,
             });
+        }
+    }
+
+    // A browser pane's page lives in its own WebContent process.
+    for (terminal_id, pane_id) in browsers {
+        if let Some(pid) = crate::browser::content_pid(app, pane_id) {
+            if let Some(proc) = sys.process(Pid::from_u32(pid)) {
+                stats.push(PaneStat {
+                    terminal_id: terminal_id.to_string(),
+                    pane_id: pane_id.to_string(),
+                    memory_bytes: proc.memory(),
+                });
+            }
         }
     }
 

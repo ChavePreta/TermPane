@@ -613,16 +613,6 @@ pub fn toggle_remote(state: &AppState, pane_id: PaneId) -> Result<(), String> {
     }
 }
 
-pub fn clear_files(app: &AppHandle, pane_id: PaneId) {
-    let state = app.state::<AppState>();
-    let change = state.update_claude(pane_id, |slot| {
-        if let Some(info) = slot.as_mut() {
-            info.files.clear();
-        }
-    });
-    emit_change(app, change, pane_id);
-}
-
 fn absolutize(path: &str, cwd: Option<&str>) -> String {
     let p = Path::new(path);
     if p.is_absolute() {
@@ -670,89 +660,6 @@ fn truncate(s: &str, max: usize) -> String {
         out.push('…');
         out
     }
-}
-
-// --- Staging ---------------------------------------------------------------
-
-#[derive(Serialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct StageResult {
-    pub staged: Vec<String>,
-    /// Also written by another session in this window — left for the user.
-    pub shared: Vec<String>,
-    pub errors: Vec<String>,
-}
-
-/// Files of `pane_id`'s session that another session in this window also wrote.
-pub fn shared_files(state: &AppState, pane_id: PaneId) -> Vec<String> {
-    let all = state.all_claude();
-    let Some((_, mine)) = all.iter().find(|(p, _)| *p == pane_id) else {
-        return Vec::new();
-    };
-    mine.files
-        .iter()
-        .filter(|f| {
-            all.iter()
-                .any(|(p, c)| *p != pane_id && c.session_id != mine.session_id && c.files.contains(f))
-        })
-        .cloned()
-        .collect()
-}
-
-pub fn stage_files(state: &AppState, pane_id: PaneId) -> StageResult {
-    let mut result = StageResult::default();
-    let Some(info) = state.claude_of(pane_id) else {
-        return result;
-    };
-    result.shared = shared_files(state, pane_id);
-    let mut by_repo: HashMap<PathBuf, Vec<String>> = HashMap::new();
-    for file in info.files.iter().filter(|f| !result.shared.contains(f)) {
-        let dir = Path::new(file)
-            .parent()
-            .filter(|d| d.is_dir())
-            .map(Path::to_path_buf)
-            .or_else(|| info.cwd.as_ref().map(PathBuf::from));
-        let Some(dir) = dir else {
-            result.errors.push(format!("{file}: no directory to resolve the repository"));
-            continue;
-        };
-        match git_toplevel(&dir) {
-            Some(top) => by_repo.entry(top).or_default().push(file.clone()),
-            None => result.errors.push(format!("{file}: not inside a git repository")),
-        }
-    }
-    for (top, files) in by_repo {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&top)
-            .args(["add", "-A", "--"])
-            .args(&files)
-            .output();
-        match out {
-            Ok(o) if o.status.success() => result.staged.extend(files),
-            Ok(o) => result.errors.push(format!(
-                "{}: {}",
-                top.display(),
-                String::from_utf8_lossy(&o.stderr).trim()
-            )),
-            Err(e) => result.errors.push(format!("git: {e}")),
-        }
-    }
-    result
-}
-
-fn git_toplevel(dir: &Path) -> Option<PathBuf> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!s.is_empty()).then(|| PathBuf::from(s))
 }
 
 // --- Past sessions ---------------------------------------------------------
@@ -1244,32 +1151,7 @@ fn render_agent_transcript(bytes: &[u8]) -> String {
     out.join("\n\n")
 }
 
-// --- Diff and opening files ----------------------------------------------------
-
-/// What changed in `path` against HEAD (staged and unstaged together); a new,
-/// untracked file shows as fully added.
-pub fn file_diff(path: &str) -> Result<String, String> {
-    let p = Path::new(path);
-    let dir = p.parent().filter(|d| d.is_dir()).ok_or("the file's folder is gone")?;
-    let top = git_toplevel(dir).ok_or("not inside a git repository")?;
-    let git = |args: &[&str]| {
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(&top)
-            .args(args)
-            .output()
-            .map_err(|e| format!("git: {e}"))
-    };
-    let tracked = git(&["ls-files", "--error-unmatch", "--", path])?.status.success();
-    let out = if tracked {
-        git(&["diff", "--no-color", "HEAD", "--", path])?
-    } else if p.is_file() {
-        git(&["diff", "--no-color", "--no-index", "--", "/dev/null", path])?
-    } else {
-        return Ok(String::new());
-    };
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-}
+// --- Opening files ----------------------------------------------------
 
 fn quote_arg(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))

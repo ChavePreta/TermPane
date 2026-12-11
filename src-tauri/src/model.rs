@@ -196,7 +196,43 @@ pub struct PaneSnapshot {
     /// Working directory (Claude's while it runs there), refreshed with the
     /// rest of the slow context.
     pub cwd: Option<String>,
+    /// Claude session a suspended pane resumes when the tab wakes.
+    pub resume_session: Option<String>,
+    /// What a suspended pane was running when it was suspended — shown, not
+    /// re-run on resume.
+    pub last_command: Option<String>,
+    /// Set for a browser pane (a native webview instead of a shell).
+    pub browser: Option<BrowserInfo>,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserInfo {
+    pub url: String,
+    pub title: Option<String>,
+    /// An agent turned on console/network capture for this pane
+    /// (`browser_agent::set_debug`). Off by default and after a restore.
+    #[serde(default)]
+    pub debug: bool,
+    /// Suspended with its tab: the webview is closed (its memory freed) and
+    /// comes back on `url` when the tab resumes.
+    #[serde(default)]
+    pub suspended: bool,
+}
+
+/// A named, colored group of top-level tabs in the sidebar. Its tabs (the
+/// terminals whose `group_id` names it) sit next to each other in the list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabGroup {
+    pub id: String,
+    pub name: String,
+    /// A palette key the frontend maps to a theme color ("navy", "blue", …).
+    pub color: String,
+    pub collapsed: bool,
+}
+
+pub const DEFAULT_GROUP_COLOR: &str = "navy";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -209,4 +245,7 @@ pub struct TerminalSnapshot {
     pub active_pane: String,
     pub parent_id: Option<String>,
     pub marked_unread: bool,
+    pub group_id: Option<String>,
+    /// No shell runs in the tab; it starts again when opened.
+    pub suspended: bool,
 }

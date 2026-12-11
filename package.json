@@ -1,6 +1,6 @@
 {
   "name": "termpane",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "TermPane — native, embedded terminal manager",
   "type": "module",
   "scripts": {
@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "install-local": "sh scripts/install-local.sh"
   },
   "license": "SEE LICENSE IN LICENSE",
   "dependencies": {

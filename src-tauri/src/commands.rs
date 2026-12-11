@@ -44,7 +44,9 @@ pub(crate) fn pane_cwd(state: &AppState, pane_id: PaneId) -> Option<String> {
         .filter(|c| c.is_live())
         .and_then(|c| c.cwd)
         .filter(|c| std::path::Path::new(c).is_dir());
-    claude_cwd.or_else(|| state.shell_pid_of(pane_id).and_then(cwd_of_pid))
+    claude_cwd
+        .or_else(|| state.shell_pid_of(pane_id).and_then(cwd_of_pid))
+        .or_else(|| state.stored_cwd_of(pane_id))
 }
 
 pub(crate) fn spawn_pty(
@@ -94,17 +96,81 @@ pub fn active_terminal(state: tauri::State<'_, AppState>) -> Option<String> {
     state.active().map(|id| id.to_string())
 }
 
+/// Selecting a suspended tab only shows it; the user resumes it from there.
 #[tauri::command]
-pub fn set_active_terminal(
-    state: tauri::State<'_, AppState>,
-    terminal_id: String,
-) -> Result<(), String> {
+pub fn set_active_terminal(state: tauri::State<'_, AppState>, terminal_id: String) -> Result<(), String> {
     let id = parse_terminal_id(&terminal_id)?;
-    if state.set_active(id) {
-        Ok(())
-    } else {
-        Err(format!("terminal {} not found", id))
+    if !state.set_active(id) {
+        return Err(format!("terminal {} not found", id));
     }
+    Ok(())
+}
+
+/// Stops every process in the tabs (shell, Claude, anything else), keeping
+/// for each pane its directory and live Claude session to come back to.
+#[tauri::command]
+pub fn suspend_terminals(app: AppHandle, terminal_ids: Vec<String>) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut changed = Vec::new();
+    for raw in &terminal_ids {
+        let id = parse_terminal_id(raw)?;
+        let Some(snap) = state.terminal_snapshot(id) else { continue };
+        let resume: HashMap<PaneId, (Option<String>, Option<String>)> = snap
+            .panes
+            .iter()
+            .filter_map(|p| {
+                let pane = p.id.parse::<PaneId>().ok()?;
+                let session = state.claude_of(pane).filter(|c| c.is_live()).map(|c| c.session_id);
+                Some((pane, (pane_cwd(&state, pane), session)))
+            })
+            .collect();
+        let ptys = state.suspend_terminal(id, &resume);
+        let browsers = state.set_browsers_suspended(id, true);
+        if ptys.is_empty() && browsers.is_empty() {
+            continue;
+        }
+        for pty in ptys {
+            pty.kill();
+        }
+        for pane in browsers {
+            crate::browser::close(&app, pane);
+        }
+        changed.push(id);
+    }
+    emit_updated(&app, &state, &changed);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn resume_terminal(app: AppHandle, terminal_id: String) -> Result<(), String> {
+    resume_terminal_impl(&app, parse_terminal_id(&terminal_id)?)
+}
+
+/// Wakes a suspended tab: a shell in each pane's directory, and
+/// `claude --resume` where a Claude session ran. No-op for a running tab.
+pub fn resume_terminal_impl(app: &AppHandle, id: TerminalId) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    // A browser pane's webview comes back when its view mounts again.
+    let browsers = state.set_browsers_suspended(id, false);
+    let plan = state.resume_plan(id);
+    if plan.is_empty() {
+        if !browsers.is_empty() {
+            emit_updated(app, &state, &[id]);
+        }
+        return Ok(());
+    }
+    for (pane, cwd, session) in plan {
+        let cwd = cwd.filter(|c| std::path::Path::new(c).is_dir());
+        let pty = spawn_pty(app, pane, cwd.as_deref(), None).map_err(|e| e.to_string())?;
+        if let Some(session) = session {
+            pty.set_startup_command(format!("claude --resume {session}"));
+        }
+        if !state.attach_pty(pane, pty.clone()) {
+            pty.kill();
+        }
+    }
+    emit_updated(app, &state, &[id]);
+    Ok(())
 }
 
 #[tauri::command]
@@ -217,6 +283,7 @@ pub fn open_terminal_impl(
         parent_id: parent,
         marked_unread: false,
         auto_label,
+        group_id: None,
     };
     state.insert(terminal);
     let snapshot = state
@@ -257,8 +324,13 @@ pub fn close_terminal_impl(app: &AppHandle, id: TerminalId) -> Result<(), String
     let term = state
         .remove_terminal(id)
         .ok_or_else(|| format!("terminal {} not found", id))?;
-    for (_, p) in term.panes {
-        p.pty.kill();
+    for (pane, p) in term.panes {
+        if let Some(pty) = &p.pty {
+            pty.kill();
+        }
+        if p.browser.is_some() {
+            crate::browser::close(app, pane);
+        }
     }
     let _ = app.emit("terminal:removed", id.to_string());
     emit_updated(app, &state, &children);
@@ -286,18 +358,97 @@ pub fn split_pane(
         "vertical" => SplitDir::Vertical,
         _ => return Err(format!("invalid direction: {direction}")),
     };
+    if let Some(tid) = state.terminal_of_pane(pid) {
+        resume_terminal_impl(&app, tid)?;
+    }
     let new_pane = PaneId::new();
     let inherited_cwd = pane_cwd(&state, pid);
     let new_pty =
         spawn_pty(&app, new_pane, inherited_cwd.as_deref(), None).map_err(|e| e.to_string())?;
     let terminal_id = state
-        .split(pid, new_pane, new_pty, dir)
+        .split(pid, new_pane, PaneData::new(new_pty), dir)
         .ok_or_else(|| format!("pane {} not found", pid))?;
     let snap = state
         .terminal_snapshot(terminal_id)
         .ok_or_else(|| "terminal disappeared after split".to_string())?;
     let _ = app.emit("terminal:updated", snap.clone());
     Ok(snap)
+}
+
+/// A new tab holding one browser pane.
+#[tauri::command]
+pub fn open_browser_tab(
+    app: AppHandle,
+    url: Option<String>,
+    name: Option<String>,
+    parent_id: Option<String>,
+) -> Result<TerminalSnapshot, String> {
+    let parent = parent_id.as_deref().map(parse_terminal_id).transpose()?;
+    open_browser_tab_impl(&app, url.as_deref(), name.as_deref(), parent)
+}
+
+pub fn open_browser_tab_impl(
+    app: &AppHandle,
+    url: Option<&str>,
+    name: Option<&str>,
+    parent: Option<TerminalId>,
+) -> Result<TerminalSnapshot, String> {
+    let state = app.state::<AppState>();
+    let url = crate::browser::parse_url(url.unwrap_or(""))?;
+    let label = match name.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) => n.to_string(),
+        None => state.allocate_label("Browser"),
+    };
+    let terminal_id = TerminalId::new();
+    let pane_id = PaneId::new();
+    let mut panes = HashMap::new();
+    panes.insert(pane_id, PaneData::browser(url.to_string()));
+    state.insert(Terminal {
+        id: terminal_id,
+        label,
+        created_at: Utc::now(),
+        panes,
+        layout: LayoutNode::Leaf(pane_id),
+        active_pane: pane_id,
+        parent_id: parent,
+        marked_unread: false,
+        // Unnamed browser tabs follow the page title.
+        auto_label: name.map_or(true, |n| n.trim().is_empty()),
+        group_id: None,
+    });
+    let snap = state
+        .terminal_snapshot(terminal_id)
+        .ok_or_else(|| "terminal disappeared after insert".to_string())?;
+    let _ = app.emit("terminal:added", snap.clone());
+    if parent.is_some() {
+        let _ = app.emit("terminals:reordered", state.terminal_order());
+    }
+    Ok(snap)
+}
+
+/// Lays a browser pane's webview over its placeholder (logical px within the
+/// window), or hides it when `rect` is absent.
+#[tauri::command]
+pub fn browser_place(app: AppHandle, pane_id: String, rect: Option<[f64; 4]>) -> Result<(), String> {
+    let pid = parse_pane_id(&pane_id)?;
+    crate::browser::place(&app, pid, rect.map(|[x, y, w, h]| (x, y, w, h)))
+}
+
+#[tauri::command]
+pub fn browser_navigate(app: AppHandle, pane_id: String, url: String) -> Result<(), String> {
+    crate::browser::navigate(&app, parse_pane_id(&pane_id)?, &url)
+}
+
+/// The browser toolbar's record button: console/network capture on or off.
+#[tauri::command]
+pub fn browser_set_debug(app: AppHandle, pane_id: String, enabled: bool) -> Result<(), String> {
+    crate::browser_agent::set_debug(&app, parse_pane_id(&pane_id)?, enabled)
+}
+
+/// `back` / `forward` / `reload` / `focus`.
+#[tauri::command]
+pub fn browser_go(app: AppHandle, pane_id: String, action: String) -> Result<(), String> {
+    crate::browser::go(&app, parse_pane_id(&pane_id)?, &action)
 }
 
 #[tauri::command]
@@ -311,7 +462,12 @@ pub fn close_pane(
         CloseResult::NotFound => Err(format!("pane {} not found", pid)),
         CloseResult::PaneRemoved { terminal_id, removed_pane } => {
             if let Some(p) = removed_pane {
-                p.pty.kill();
+                if let Some(pty) = &p.pty {
+                    pty.kill();
+                }
+                if p.browser.is_some() {
+                    crate::browser::close(&app, pid);
+                }
             }
             let snap = state.terminal_snapshot(terminal_id);
             if let Some(s) = snap {
@@ -321,7 +477,12 @@ pub fn close_pane(
         }
         CloseResult::TerminalEmpty { terminal_id, removed_pane } => {
             if let Some(p) = removed_pane {
-                p.pty.kill();
+                if let Some(pty) = &p.pty {
+                    pty.kill();
+                }
+                if p.browser.is_some() {
+                    crate::browser::close(&app, pid);
+                }
             }
             let _ = close_terminal_impl(&app, terminal_id);
             Ok(())
@@ -441,6 +602,7 @@ pub fn move_terminal(
     state: tauri::State<'_, AppState>,
     terminal_id: String,
     parent_id: Option<String>,
+    group_id: Option<String>,
     order: Vec<String>,
 ) -> Result<(), String> {
     let id = parse_terminal_id(&terminal_id)?;
@@ -449,11 +611,112 @@ pub fn move_terminal(
         .iter()
         .map(|s| parse_terminal_id(s))
         .collect::<Result<_, _>>()?;
-    if !state.move_terminal(id, parent, &order) {
+    if !state.move_terminal(id, parent, group_id, &order) {
         return Err("invalid move".into());
     }
-    emit_updated(&app, &state, &[id]);
+    emit_tabs(&app, &state);
+    Ok(())
+}
+
+/// After a change to groups or to where tabs sit: every tab's snapshot (group,
+/// parent), the order, and the group list.
+fn emit_tabs(app: &AppHandle, state: &AppState) {
+    for s in state.snapshots() {
+        let _ = app.emit("terminal:updated", s);
+    }
     let _ = app.emit("terminals:reordered", state.terminal_order());
+    let _ = app.emit("tab-groups:changed", state.groups());
+}
+
+fn clean_group_name(name: &str) -> String {
+    name.trim().chars().take(60).collect()
+}
+
+fn clean_group_color(color: Option<String>) -> Option<String> {
+    color
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty() && c.len() <= 20 && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-'))
+}
+
+#[tauri::command]
+pub fn list_tab_groups(state: tauri::State<'_, AppState>) -> Vec<crate::model::TabGroup> {
+    state.groups()
+}
+
+#[tauri::command]
+pub fn create_tab_group(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    terminal_id: String,
+    name: String,
+    color: Option<String>,
+) -> Result<String, String> {
+    let id = parse_terminal_id(&terminal_id)?;
+    let color = clean_group_color(color).unwrap_or_else(|| crate::model::DEFAULT_GROUP_COLOR.to_string());
+    let group = state
+        .create_group(id, clean_group_name(&name), color)
+        .ok_or("terminal not found")?;
+    emit_tabs(&app, &state);
+    Ok(group)
+}
+
+#[tauri::command]
+pub fn update_tab_group(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    group_id: String,
+    name: Option<String>,
+    color: Option<String>,
+    collapsed: Option<bool>,
+) -> Result<(), String> {
+    let name = name.map(|n| clean_group_name(&n));
+    if !state.update_group(&group_id, name, clean_group_color(color), collapsed) {
+        return Err("group not found".into());
+    }
+    let _ = app.emit("tab-groups:changed", state.groups());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_terminal_group(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    terminal_id: String,
+    group_id: Option<String>,
+) -> Result<(), String> {
+    let id = parse_terminal_id(&terminal_id)?;
+    if !state.set_terminal_group(id, group_id) {
+        return Err("invalid group".into());
+    }
+    emit_tabs(&app, &state);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn move_tab_group(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    group_id: String,
+    before_id: Option<String>,
+) -> Result<(), String> {
+    let before = before_id.as_deref().map(parse_terminal_id).transpose()?;
+    if !state.move_group(&group_id, before) {
+        return Err("group not found".into());
+    }
+    emit_tabs(&app, &state);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn ungroup_tab_group(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    group_id: String,
+) -> Result<(), String> {
+    if !state.ungroup(&group_id) {
+        return Err("group not found".into());
+    }
+    emit_tabs(&app, &state);
     Ok(())
 }
 
@@ -496,78 +759,6 @@ pub fn get_pane_backlog(
     })
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionFiles {
-    pane_id: String,
-    session_id: String,
-    live: bool,
-    files: Vec<String>,
-    shared: Vec<String>,
-}
-
-/// Files written by each Claude session in a tab, flagging those another
-/// session in this window also wrote.
-#[tauri::command]
-pub fn get_terminal_files(
-    state: tauri::State<'_, AppState>,
-    terminal_id: String,
-) -> Result<Vec<SessionFiles>, String> {
-    let id = parse_terminal_id(&terminal_id)?;
-    let snap = state.terminal_snapshot(id).ok_or("terminal not found")?;
-    Ok(snap
-        .panes
-        .iter()
-        .filter_map(|p| {
-            let c = p.claude.as_ref()?;
-            let pane = p.id.parse::<PaneId>().ok()?;
-            Some(SessionFiles {
-                pane_id: p.id.clone(),
-                session_id: c.session_id.clone(),
-                live: c.is_live(),
-                files: c.files.clone(),
-                shared: crate::claude::shared_files(&state, pane),
-            })
-        })
-        .collect())
-}
-
-/// `git add` the files this tab's Claude sessions wrote, except files another
-/// session also wrote.
-#[tauri::command]
-pub fn stage_terminal_files(
-    state: tauri::State<'_, AppState>,
-    terminal_id: String,
-) -> Result<crate::claude::StageResult, String> {
-    let id = parse_terminal_id(&terminal_id)?;
-    let snap = state.terminal_snapshot(id).ok_or("terminal not found")?;
-    let mut total = crate::claude::StageResult::default();
-    for p in &snap.panes {
-        let Ok(pane) = p.id.parse::<PaneId>() else { continue };
-        let r = crate::claude::stage_files(&state, pane);
-        total.staged.extend(r.staged);
-        total.shared.extend(r.shared);
-        total.errors.extend(r.errors);
-    }
-    Ok(total)
-}
-
-#[tauri::command]
-pub fn clear_terminal_files(
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-    terminal_id: String,
-) -> Result<(), String> {
-    let id = parse_terminal_id(&terminal_id)?;
-    let snap = state.terminal_snapshot(id).ok_or("terminal not found")?;
-    for p in &snap.panes {
-        if let Ok(pane) = p.id.parse::<PaneId>() {
-            crate::claude::clear_files(&app, pane);
-        }
-    }
-    Ok(())
-}
-
 #[tauri::command]
 pub fn read_background_output(
     state: tauri::State<'_, AppState>,
@@ -582,13 +773,6 @@ pub fn read_background_output(
 pub fn toggle_claude_remote(state: tauri::State<'_, AppState>, pane_id: String) -> Result<(), String> {
     let pane = parse_pane_id(&pane_id)?;
     crate::claude::toggle_remote(&state, pane)
-}
-
-#[tauri::command]
-pub async fn file_diff(path: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || crate::claude::file_diff(&path))
-        .await
-        .map_err(|e| e.to_string())?
 }
 
 /// A clickable path in a pane's output: relative paths resolve against the
@@ -668,7 +852,7 @@ pub fn open_port_url(
 #[tauri::command]
 pub fn set_badge_count(app: AppHandle, count: u32) -> Result<(), String> {
     let window = app
-        .get_webview_window("main")
+        .get_window("main")
         .ok_or_else(|| "window 'main' not found".to_string())?;
     window
         .set_badge_count((count > 0).then_some(count as i64))
@@ -716,7 +900,8 @@ pub fn redraw_terminals(app: AppHandle) {
 }
 
 pub fn redraw_all(app: &AppHandle) {
-    for w in app.webview_windows().into_values() {
+    // Only TermPane's own page; browser panes keep theirs.
+    if let Some(w) = app.get_webview("main") {
         let _ = w.eval("window.location.reload()");
     }
 }
@@ -736,6 +921,11 @@ pub fn merge_terminal_into_pane(
         "vertical" => SplitDir::Vertical,
         _ => return Err(format!("invalid direction: {direction}")),
     };
+    // A suspended tab joins a running one with its shells started.
+    resume_terminal_impl(&app, src_id)?;
+    if let Some(target) = state.terminal_of_pane(tgt_pane) {
+        resume_terminal_impl(&app, target)?;
+    }
     let MergeResult {
         target_terminal_id,
         removed_source_id,
@@ -831,7 +1021,7 @@ pub fn extract_pane(
 #[tauri::command]
 pub fn set_always_on_top(app: AppHandle, enabled: bool) -> Result<(), String> {
     let window = app
-        .get_webview_window("main")
+        .get_window("main")
         .ok_or_else(|| "window 'main' not found".to_string())?;
     window
         .set_always_on_top(enabled)
@@ -841,10 +1031,66 @@ pub fn set_always_on_top(app: AppHandle, enabled: bool) -> Result<(), String> {
 /// Called by the frontend after the user confirms the quit dialog. Bypasses
 /// the `CloseRequested` interception (which would otherwise re-trigger the
 /// dialog) by destroying the window directly.
+const RESTARTED_FROM_FLAG: &str = "--restarted-from";
+
+fn restarted_from_arg() -> Option<u32> {
+    let args: Vec<String> = std::env::args().collect();
+    let i = args.iter().position(|a| a == RESTARTED_FROM_FLAG)?;
+    args.get(i + 1)?.parse().ok()
+}
+
+/// "Restart TermPane": restart at once when nothing is running, else ask the
+/// frontend to confirm (`app:restart-requested`, then `restart_app`).
+pub fn request_restart(app: &AppHandle) {
+    let running = app.state::<AppState>().running_foreground_commands();
+    if running.is_empty() {
+        restart_now(app);
+    } else {
+        let _ = app.emit("app:restart-requested", running);
+    }
+}
+
+/// Launches a new instance of the installed app (the binary now on disk, so a
+/// freshly installed build) that restores this one's tabs, then exits.
+fn restart_now(app: &AppHandle) {
+    crate::restore::save_now(&app.state::<AppState>());
+    let pid = std::process::id().to_string();
+    let Ok(exe) = std::env::current_exe() else {
+        tracing::warn!("restart: current_exe() unavailable");
+        return;
+    };
+    let mut launched = false;
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = exe.ancestors().nth(3).filter(|b| b.extension().is_some_and(|e| e == "app")) {
+        launched = std::process::Command::new("open")
+            .arg("-n")
+            .arg(bundle)
+            .args(["--args", RESTARTED_FROM_FLAG, &pid])
+            .spawn()
+            .map_err(|e| tracing::warn!("restart: `open -n` failed: {e}"))
+            .is_ok();
+    }
+    if !launched {
+        launched = std::process::Command::new(&exe)
+            .args([RESTARTED_FROM_FLAG, &pid])
+            .spawn()
+            .map_err(|e| tracing::warn!("restart: re-exec failed: {e}"))
+            .is_ok();
+    }
+    if launched {
+        app.exit(0);
+    }
+}
+
+#[tauri::command]
+pub fn restart_app(app: AppHandle) {
+    restart_now(&app);
+}
+
 #[tauri::command]
 pub fn quit_app(app: AppHandle) -> Result<(), String> {
     let window = app
-        .get_webview_window("main")
+        .get_window("main")
         .ok_or_else(|| "window 'main' not found".to_string())?;
     window
         .destroy()
@@ -886,10 +1132,21 @@ pub fn set_shortcuts(
 pub fn bootstrap(app: AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     crate::control::start(app.clone());
     crate::claude::refresh_installed_plugin();
-    let restore = preferences::load().restore_sessions;
+    // Started by "Restart TermPane": take the old instance's tabs back even
+    // with restore off, once it has let go of them.
+    let restarted_from = restarted_from_arg();
+    if let Some(pid) = restarted_from {
+        crate::restore::wait_for_instance_exit(pid, std::time::Duration::from_secs(15));
+    }
+    let restore = restarted_from.is_some() || preferences::load().restore_sessions;
     let saved = crate::restore::claim_orphans(restore);
     if crate::restore::restore(&app, saved) == 0 {
         open_terminal_impl(&app, None, None, None, None, None, None)?;
+    } else if let Some(active) = app.state::<AppState>().active() {
+        // Restored tabs come back suspended; only the one in view starts.
+        if let Err(e) = resume_terminal_impl(&app, active) {
+            tracing::warn!("resume restored tab: {e}");
+        }
     }
     crate::restore::start_saver(app.clone());
     crate::monitor::start(app);

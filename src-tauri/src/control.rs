@@ -165,14 +165,14 @@ fn handle(app: &AppHandle, req: &Value) -> Result<Value, String> {
         "read" => {
             let pane = resolve_pane(&state, req)?;
             let lines = req["lines"].as_u64().unwrap_or(100).clamp(1, READ_ROWS as u64) as usize;
-            let pty = state.pty_of(pane).ok_or("pane not found")?;
+            let pty = live_pty(&state, pane)?;
             let (bytes, _) = pty.backlog.lock().snapshot();
             let cols = pty.cols().filter(|c| *c > 0).unwrap_or(120);
             Ok(json!({ "ok": true, "pane": pane.to_string(), "text": readable_tail(&bytes, cols, lines) }))
         }
         "send" => {
             let pane = resolve_pane(&state, req)?;
-            let pty = state.pty_of(pane).ok_or("pane not found")?;
+            let pty = live_pty(&state, pane)?;
             let mut text = req["text"].as_str().unwrap_or_default().to_string();
             if req["enter"].as_bool().unwrap_or(true) {
                 text.push('\r');
@@ -197,6 +197,109 @@ fn handle(app: &AppHandle, req: &Value) -> Result<Value, String> {
             .map_err(|e| e.to_string())?;
             Ok(json!({ "ok": true, "tab": snap.id, "pane": snap.active_pane, "label": snap.label }))
         }
+        "open_browser" => {
+            let parent = match req["parent"].as_str() {
+                Some(r) => Some(state.find_terminal(r).ok_or("parent tab not found")?),
+                None => None,
+            };
+            let snap = crate::commands::open_browser_tab_impl(
+                app,
+                req["url"].as_str(),
+                req["name"].as_str(),
+                parent,
+            )?;
+            let pane = parse_pane(&json!(snap.active_pane))?;
+            // Load the page now, not when the user first looks at the tab.
+            crate::browser_agent::warm(app, pane, BROWSER_TIMEOUT)?;
+            Ok(json!({ "ok": true, "tab": snap.id, "pane": snap.active_pane, "label": snap.label }))
+        }
+        "browser_read" => {
+            let pane = browser_pane(&state, req)?;
+            let max = req["max_chars"].as_u64().unwrap_or(20_000).clamp(0, 200_000) as usize;
+            let page = crate::browser_agent::page_summary(app, pane, max, BROWSER_TIMEOUT)?;
+            Ok(json!({ "ok": true, "page": page }))
+        }
+        "browser_console" => {
+            let pane = browser_pane(&state, req)?;
+            let limit = req["limit"].as_u64().unwrap_or(100).clamp(1, 500) as usize;
+            let clear = req["clear"].as_bool().unwrap_or(false);
+            let entries = crate::browser_agent::console(app, pane, limit, clear, BROWSER_TIMEOUT)?;
+            Ok(json!({ "ok": true, "entries": entries }))
+        }
+        "browser_eval" => {
+            let pane = browser_pane(&state, req)?;
+            let script = req["script"].as_str().ok_or("missing script")?;
+            let value = crate::browser_agent::run_script(app, pane, script, BROWSER_TIMEOUT)?;
+            Ok(json!({ "ok": true, "value": value }))
+        }
+        "browser_navigate" => {
+            let pane = browser_pane(&state, req)?;
+            let page = crate::browser_agent::agent_navigate(
+                app,
+                pane,
+                req["url"].as_str(),
+                req["action"].as_str(),
+                BROWSER_TIMEOUT,
+            )?;
+            Ok(json!({ "ok": true, "page": page }))
+        }
+        "browser_debug" => {
+            let pane = browser_pane(&state, req)?;
+            let enabled = req["enabled"].as_bool().ok_or("missing enabled")?;
+            crate::browser_agent::set_debug(app, pane, enabled)?;
+            Ok(json!({ "ok": true, "value": { "debug": enabled } }))
+        }
+        "browser_network" => {
+            let pane = browser_pane(&state, req)?;
+            let limit = req["limit"].as_u64().unwrap_or(100).clamp(1, 300) as usize;
+            let clear = req["clear"].as_bool().unwrap_or(false);
+            let resources = req["include_resources"].as_bool().unwrap_or(false);
+            let value = crate::browser_agent::network(app, pane, limit, clear, resources, BROWSER_TIMEOUT)?;
+            Ok(json!({ "ok": true, "value": value }))
+        }
+        "browser_screenshot" => {
+            let pane = browser_pane(&state, req)?;
+            let value = crate::browser_agent::screenshot(app, pane, BROWSER_TIMEOUT)?;
+            Ok(json!({ "ok": true, "value": value }))
+        }
+        "browser_snapshot" => {
+            let pane = browser_pane(&state, req)?;
+            let max = req["max_elements"].as_u64().unwrap_or(400).clamp(10, 3000) as usize;
+            let value = crate::browser_agent::snapshot(app, pane, max, BROWSER_TIMEOUT)?;
+            Ok(json!({ "ok": true, "value": value }))
+        }
+        "browser_click" => {
+            let pane = browser_pane(&state, req)?;
+            let value = crate::browser_agent::click(app, pane, req, BROWSER_TIMEOUT)?;
+            Ok(json!({ "ok": true, "value": value }))
+        }
+        "browser_fill" => {
+            let pane = browser_pane(&state, req)?;
+            let text = req["value"].as_str().ok_or("missing value")?;
+            let submit = req["submit"].as_bool().unwrap_or(false);
+            let value = crate::browser_agent::fill(app, pane, req, text, submit, BROWSER_TIMEOUT)?;
+            Ok(json!({ "ok": true, "value": value }))
+        }
+        "browser_press_key" => {
+            let pane = browser_pane(&state, req)?;
+            let key = req["key"].as_str().ok_or("missing key")?;
+            let value = crate::browser_agent::press_key(app, pane, req, key, BROWSER_TIMEOUT)?;
+            Ok(json!({ "ok": true, "value": value }))
+        }
+        "browser_wait_for" => {
+            let pane = browser_pane(&state, req)?;
+            let within = std::time::Duration::from_millis(req["timeout_ms"].as_u64().unwrap_or(5000).clamp(100, 7000));
+            let value = crate::browser_agent::wait_for(
+                app,
+                pane,
+                req["text"].as_str(),
+                req["selector"].as_str(),
+                req["gone"].as_bool().unwrap_or(false),
+                within,
+                BROWSER_TIMEOUT,
+            )?;
+            Ok(json!({ "ok": true, "value": value }))
+        }
         "fork" => {
             let pane = parse_pane(&req["pane"])?;
             let (tab, label) = fork_session(app, pane, req)?;
@@ -211,7 +314,7 @@ fn handle(app: &AppHandle, req: &Value) -> Result<Value, String> {
             let tab = resolve_tab(&state, req)?;
             state.set_active(tab);
             let _ = app.emit("terminal:focus-requested", tab.to_string());
-            if let Some(w) = app.get_webview_window("main") {
+            if let Some(w) = app.get_window("main") {
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
@@ -292,10 +395,50 @@ fn resolve_tab(state: &AppState, req: &Value) -> Result<TerminalId, String> {
     state.find_terminal(r).ok_or_else(|| format!("tab not found: {r}"))
 }
 
+/// A suspended tab is not woken behind the user's back.
+fn live_pty(state: &AppState, pane: PaneId) -> Result<crate::pty::SharedPty, String> {
+    state.pty_of(pane).ok_or_else(|| {
+        if state.terminal_of_pane(pane).is_some() {
+            "the tab is suspended; open it in TermPane to resume it".to_string()
+        } else {
+            "pane not found".to_string()
+        }
+    })
+}
+
+/// Under the MCP client's own 10 s socket timeout.
+const BROWSER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// The browser pane a request names: its `pane`, or the first browser pane of
+/// its `tab`.
+fn browser_pane(state: &AppState, req: &Value) -> Result<PaneId, String> {
+    if req["pane"].is_string() {
+        let pane = parse_pane(&req["pane"])?;
+        return live_browser(state, pane);
+    }
+    let tab = resolve_tab(state, req)?;
+    let snap = state.terminal_snapshot(tab).ok_or("tab not found")?;
+    let ids = std::iter::once(snap.active_pane.clone()).chain(snap.panes.iter().map(|p| p.id.clone()));
+    let pane = ids
+        .filter_map(|id| id.parse::<PaneId>().ok())
+        .find(|p| state.browser_of(*p).is_some())
+        .ok_or("this tab has no browser pane; open one with open_browser")?;
+    live_browser(state, pane)
+}
+
+/// Like `live_pty`: a suspended browser tab is not woken behind the user's back.
+fn live_browser(state: &AppState, pane: PaneId) -> Result<PaneId, String> {
+    match state.browser_of(pane) {
+        None => Err("not a browser pane".into()),
+        Some(b) if b.suspended => Err("the tab is suspended; open it in TermPane to resume it".into()),
+        Some(_) => Ok(pane),
+    }
+}
+
 fn resolve_pane(state: &AppState, req: &Value) -> Result<PaneId, String> {
     if req["pane"].is_string() {
         let pane = parse_pane(&req["pane"])?;
-        return state.pty_of(pane).map(|_| pane).ok_or_else(|| "pane not found".into());
+        return state.terminal_of_pane(pane).map(|_| pane).ok_or_else(|| "pane not found".into());
     }
     let tab = resolve_tab(state, req)?;
     state.active_pane_of(tab).ok_or_else(|| "tab has no panes".into())
@@ -331,6 +474,7 @@ fn list_tabs(state: &AppState) -> Vec<Value> {
                         })),
                         "git": p.git,
                         "ports": p.ports,
+                        "browser": p.browser,
                     })
                 })
                 .collect();
@@ -340,6 +484,7 @@ fn list_tabs(state: &AppState) -> Vec<Value> {
                 "parentId": t.parent_id,
                 "activePane": t.active_pane,
                 "markedUnread": t.marked_unread,
+                "suspended": t.suspended,
                 "panes": panes,
             })
         })

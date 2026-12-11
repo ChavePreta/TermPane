@@ -7,7 +7,27 @@ import type { EngineInterface, Register } from 'claude-code'
 
 // Tools served by `termpane tool <name>`; their descriptions and schemas come
 // from the binary itself (`termpane tool --list`) so they can't drift.
-const TOOLS = ['list_tabs', 'read_output', 'send_input', 'open_tab', 'focus_tab', 'close_tab'] as const
+const TOOLS = [
+  'list_tabs',
+  'read_output',
+  'send_input',
+  'open_tab',
+  'open_browser',
+  'browser_read',
+  'browser_console',
+  'browser_eval',
+  'browser_navigate',
+  'browser_debug',
+  'browser_network',
+  'browser_screenshot',
+  'browser_snapshot',
+  'browser_click',
+  'browser_fill',
+  'browser_press_key',
+  'browser_wait_for',
+  'focus_tab',
+  'close_tab',
+] as const
 
 type ToolSpec = { name: string; description: string; inputSchema?: Record<string, unknown> }
 

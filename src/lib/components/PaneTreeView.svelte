@@ -1,5 +1,6 @@
 <script lang="ts">
   import TerminalView from "./TerminalView.svelte";
+  import BrowserView from "./BrowserView.svelte";
   import Splitter from "./Splitter.svelte";
   import Self from "./PaneTreeView.svelte";
   import { api, type LayoutSnapshot, type TerminalSnapshot } from "../api";
@@ -65,7 +66,15 @@
   }
 </script>
 
-{#if node.type === "leaf"}
+{#if node.type === "leaf" && terminal.panes.find((p) => p.id === node.id)?.browser}
+  <BrowserView
+    paneId={node.id}
+    terminalId={terminal.id}
+    active={terminal.activePane === node.id}
+    {terminalActive}
+    onFocus={() => handleFocus(node.id)}
+  />
+{:else if node.type === "leaf"}
   <TerminalView
     paneId={node.id}
     terminalId={terminal.id}

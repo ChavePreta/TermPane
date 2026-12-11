@@ -6,7 +6,6 @@
     aggregateMemory,
     formatBytes,
     terminalClaude,
-    terminalFileCount,
     terminalGit,
     terminalPorts,
   } from "../store";
@@ -16,12 +15,11 @@
     terminal: TerminalSnapshot;
     // The card's box; the balloon opens to its right.
     anchor: DOMRect;
-    onOpenFiles: () => void;
     onPointerEnter: () => void;
     onPointerLeave: () => void;
   };
 
-  let { terminal, anchor, onOpenFiles, onPointerEnter, onPointerLeave }: Props = $props();
+  let { terminal, anchor, onPointerEnter, onPointerLeave }: Props = $props();
 
   const STATUS: Record<string, string> = {
     idle: "Claude ready",
@@ -47,7 +45,6 @@
   let cwd = $derived(activePane?.cwd ?? null);
   let git = $derived(terminalGit(terminal));
   let ports = $derived(terminalPorts(terminal));
-  let files = $derived(terminalFileCount(terminal));
   let memory = $derived(formatBytes(aggregateMemory(terminal)));
   let opened = $derived(
     new Date(terminal.createdAt).toLocaleTimeString(undefined, { hour12: false }),
@@ -120,14 +117,6 @@
             {/if}
           </div>
         {/each}
-      </dd>
-    {/if}
-
-    {#if files > 0}
-      <dt>Changed by Claude</dt>
-      <dd class="row">
-        <span>{files} file{files === 1 ? "" : "s"}</span>
-        <button class="link" onclick={onOpenFiles}>Review &amp; stage</button>
       </dd>
     {/if}
 
