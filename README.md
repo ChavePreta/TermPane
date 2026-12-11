@@ -66,7 +66,7 @@ States: `0` remove, `1` normal, `2` error (red), `3` indeterminate (no percent),
 - **Resume any past session** (`⌘⇧O`) — searchable list of Claude Code sessions, current project first; reopens with `claude --resume`.
 - **Claude drives your tabs** — Claude can list tabs, read another tab's output, type commands, and open, focus or close tabs, across every TermPane window.
 - **Claude debugs your web app** — it can open a browser tab, read the page, take screenshots, run JavaScript, click and fill forms, and — with the tab's debug mode on (red dot next to reload; off by default) — read the console and network requests.
-- **MCP server for any agent** — the same tab and browser tools are also an MCP server over stdio, so other agents can use them: point your MCP client at `/Applications/TermPane.app/Contents/MacOS/termpane mcp`. Tools: `list_tabs`, `read_output`, `send_input`, `open_tab`, `focus_tab`, `close_tab`, `open_browser` and the `browser_*` tools (`read`, `eval`, `navigate`, `screenshot`, `snapshot`, `click`, `fill`, `press_key`, `wait_for`, `console`, `network`, `debug`).
+- **Also for other agents** — the same tools as an MCP server; see [MCP server](#mcp-server-for-any-agent) below.
 - **`/fork` into a sub-tab** — the copy opens nested under the current tab as **FORK - <tab>**, already resumed. Also in the card's right-click menu.
 - **One plugin, one click** — Preferences → *Claude Code integration* → **Install Claude Code plugin** sets all of this up; outside TermPane the plugin does nothing.
 - **Tabs come back after a crash or restart**, with Claude sessions resumed when you open each tab.
@@ -77,6 +77,41 @@ States: `0` remove, `1` normal, `2` error (red), `3` indeterminate (no percent),
 - **⌘F** search in the scrollback, **⌘-click file paths** to open them in your editor, and a **list of your prompts** (`⌘⇧L`).
 - **⋯ menu on every pane** — all actions for that pane and its tab, each with its shortcut, including **Fork Claude session into a sub-tab**.
 - **Jump between your own prompts** in a long Claude session — ▲/▼ on the pane's right edge, or `⌘↑` / `⌘↓` — plus go-to-start / go-to-end buttons (`⌘Home` / `⌘End`).
+
+### MCP server for any agent
+TermPane is also an **MCP server**, so any agent that speaks MCP (Cursor, Codex, Claude Desktop, your own scripts) can drive your tabs and browser tabs the way Claude Code does through the plugin. The server runs over stdio and talks to every open TermPane window; TermPane must be running.
+
+Add it to your client's MCP configuration:
+
+```json
+{
+  "mcpServers": {
+    "termpane": {
+      "command": "/Applications/TermPane.app/Contents/MacOS/termpane",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+On Linux the command is `/usr/bin/termpane`. With the Claude Code plugin installed you don't need this: Claude Code already has the same tools.
+
+| Tool | What it does |
+|---|---|
+| `list_tabs` | Every tab in every window: id, label, parent, and per pane its folder, the command running and Claude's status. |
+| `read_output` | The latest output of a tab or pane, as plain text. |
+| `send_input` | Types text into a tab (and presses Enter, by default). |
+| `open_tab` | Opens a tab, optionally in a folder, with a startup command, a name, or as a sub-tab. |
+| `focus_tab` / `close_tab` | Brings a tab to the front / closes it (its sub-tabs move up a level). |
+| `open_browser` | Opens a browser tab on a URL; the page loads right away. |
+| `browser_read` / `browser_snapshot` | The page's URL, title and text / its interactive elements, with refs. |
+| `browser_click` / `browser_fill` / `browser_press_key` / `browser_wait_for` | Interacts with the page by ref or CSS selector. |
+| `browser_eval` | Runs JavaScript in the page and returns the result. |
+| `browser_navigate` | Loads a URL, or goes back / forward / reloads, and waits for the load. |
+| `browser_screenshot` | A PNG of what the page shows. |
+| `browser_debug` / `browser_console` / `browser_network` | Debug mode (off by default) and the console messages, errors and requests it records. |
+
+A suspended tab is never woken by these tools: they report it and leave it for you to resume.
 
 ### Works with Dev Containers
 If a project has a [`devcontainer.json`](https://containers.dev) (`.devcontainer/devcontainer.json`, `.devcontainer.json` or `.devcontainer/<name>/devcontainer.json`), TermPane reads it:
