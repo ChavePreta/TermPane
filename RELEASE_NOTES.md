@@ -16,6 +16,8 @@ When a tab's project is serving a web app — a dev server, or the Docker Compos
 
 With the Claude Code plugin, Claude can open a browser tab on your app and look at it: read the page, take a screenshot, run JavaScript, list the buttons and fields and click or fill them, wait for something to appear. To chase a bug it turns on **debug mode** for the tab — a red dot next to reload — which records the console, errors and network requests; it's off by default, so nothing extra runs in your pages, and you can switch it off with a click.
 
+Other agents get the same tools: `/Applications/TermPane.app/Contents/MacOS/termpane mcp` is a stdio MCP server with every tab and browser tool.
+
 ## ✨ New: Tab groups
 
 Gather related tabs under a colored header, like tab groups in Chrome. Right-click a card → **Add to new group…**, give it a name and pick a color (a discreet navy by default; every color is muted to sit with the system's look). Click the header to fold the group away; while folded it shows how many tabs it holds and a dot if one of them needs you. Right-click the header to rename, recolor or ungroup it.

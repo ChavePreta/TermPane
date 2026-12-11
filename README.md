@@ -9,7 +9,7 @@ that turns a wall of windows into a single, glanceable workspace. Every shell
 you open lives as a card in the sidebar — named, renameable, and reorderable —
 with the currently running command shown right next to its label.
 
-<img src="docs/screenshot-v0.4.0.png" alt="TermPane Screenshot" width="600" style="border: 1px solid black;" />
+<img src="docs/screenshot-v0.5.0.png" alt="TermPane Screenshot" width="600" style="border: 1px solid black;" />
 
 ---
 
@@ -66,6 +66,7 @@ States: `0` remove, `1` normal, `2` error (red), `3` indeterminate (no percent),
 - **Resume any past session** (`⌘⇧O`) — searchable list of Claude Code sessions, current project first; reopens with `claude --resume`.
 - **Claude drives your tabs** — Claude can list tabs, read another tab's output, type commands, and open, focus or close tabs, across every TermPane window.
 - **Claude debugs your web app** — it can open a browser tab, read the page, take screenshots, run JavaScript, click and fill forms, and — with the tab's debug mode on (red dot next to reload; off by default) — read the console and network requests.
+- **MCP server for any agent** — the same tab and browser tools are also an MCP server over stdio, so other agents can use them: point your MCP client at `/Applications/TermPane.app/Contents/MacOS/termpane mcp`. Tools: `list_tabs`, `read_output`, `send_input`, `open_tab`, `focus_tab`, `close_tab`, `open_browser` and the `browser_*` tools (`read`, `eval`, `navigate`, `screenshot`, `snapshot`, `click`, `fill`, `press_key`, `wait_for`, `console`, `network`, `debug`).
 - **`/fork` into a sub-tab** — the copy opens nested under the current tab as **FORK - <tab>**, already resumed. Also in the card's right-click menu.
 - **One plugin, one click** — Preferences → *Claude Code integration* → **Install Claude Code plugin** sets all of this up; outside TermPane the plugin does nothing.
 - **Tabs come back after a crash or restart**, with Claude sessions resumed when you open each tab.
